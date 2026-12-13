@@ -1,0 +1,1286 @@
+/* flowloom viewer — d3 + d3-sankey, no server, no network.
+ * Copyright (c) 2026 Alistair Lamb · MIT License · https://github.com/alistair-lamb/flowloom */
+{
+  'use strict';
+  const $ = (s) => document.querySelector(s);
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmtInt = d3.format(',');
+  const IN_FRAME = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
+
+  function fmtBytes(v) {
+    if (v < 1000) return Math.round(v) + ' B';
+    const u = ['KB', 'MB', 'GB', 'TB'];
+    let i = -1;
+    do { v /= 1000; i++; } while (v >= 1000 && i < u.length - 1);
+    return (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)) + ' ' + u[i];
+  }
+  function fmtDur(s) {
+    if (s < 1) return (s * 1000).toFixed(0) + ' ms';
+    if (s < 59.5) return s.toFixed(s < 10 ? 1 : 0) + ' s';
+    const r = Math.round(s);
+    const m = Math.floor(r / 60), sec = r % 60;
+    if (m < 60) return m + 'm ' + String(sec).padStart(2, '0') + 's';
+    return Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+  }
+  const fmtClock = d3.timeFormat('%H:%M:%S');
+  const fmtStamp = d3.timeFormat('%Y-%m-%d %H:%M:%S');
+
+  const PROTO = { 1: 'icmp', 2: 'igmp', 6: 'tcp', 17: 'udp', 41: 'ipv6', 47: 'gre', 50: 'esp', 51: 'ah', 58: 'icmp6', 89: 'ospf', 132: 'sctp' };
+  const SERVICES = {
+    20: 'ftp-data', 21: 'ftp', 22: 'ssh', 23: 'telnet', 25: 'smtp', 53: 'dns', 67: 'dhcp', 68: 'dhcp', 69: 'tftp', 80: 'http', 81: 'http-alt',
+    88: 'kerberos', 110: 'pop3', 123: 'ntp', 135: 'msrpc', 137: 'netbios-ns', 138: 'netbios-dgm', 139: 'netbios', 143: 'imap', 161: 'snmp',
+    389: 'ldap', 443: 'https', 445: 'smb', 465: 'smtps', 500: 'ike', 514: 'syslog', 554: 'rtsp', 587: 'submission', 636: 'ldaps', 853: 'dns-tls',
+    993: 'imaps', 995: 'pop3s', 1194: 'openvpn', 1433: 'mssql', 1883: 'mqtt', 1900: 'ssdp', 3306: 'mysql', 3389: 'rdp', 3478: 'stun',
+    4500: 'ipsec-nat', 5060: 'sip', 5222: 'xmpp', 5223: 'apns', 5228: 'gcm', 5353: 'mdns', 5432: 'postgres', 5900: 'vnc', 6379: 'redis',
+    8080: 'http-alt', 8443: 'https-alt', 8801: 'zoom', 8883: 'mqtts', 9200: 'elastic', 27017: 'mongodb', 51820: 'wireguard',
+  };
+  function svcName(f) {
+    if (f.proto === 17 && f.sp === 443) return 'quic';
+    return SERVICES[f.sp] || '';
+  }
+  function isPrivate(ip) {
+    return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.|fe80:|fc|fd|::1$)/i.test(ip);
+  }
+  function isGroupIP(ip) {
+    return /^(22[4-9]|23\d)\./.test(ip) || ip === '255.255.255.255' || /^ff[0-9a-f]{2}:/i.test(ip);
+  }
+  function isMulticast(ip) {   // broadcast or multicast as seen in this capture
+    return isGroupIP(ip) || (!!D && D.groupIPs.has(ip));
+  }
+
+  // ------------------------------------------------------------ state
+  let D = null;
+  const S = { metric: 'bytes', scale: 'sqrt', colorBy: 'src', query: '', win: null, extra: { s: 0, v: 0, d: 0 }, sel: null, hover: null, playing: false, hideGroup: false };
+  let VIEW = null;  // last computed view: { convs, convMap, graph, mask }
+
+  // ------------------------------------------------------------ loading
+  const busy = { ov: $('#busyOv'), t: $('#busyT'), p: $('#busyP'), bar: $('#busyBar') };
+  function showBusy(title, text, frac) {
+    busy.ov.classList.add('on');
+    busy.t.textContent = title;
+    busy.p.textContent = text;
+    busy.bar.style.width = Math.round((frac || 0) * 100) + '%';
+  }
+  function hideBusy() { busy.ov.classList.remove('on'); }
+  function toast(msg, ms) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.classList.add('on');
+    clearTimeout(toast.h);
+    toast.h = setTimeout(() => t.classList.remove('on'), ms || 3200);
+  }
+
+  function parseCapture(buf, onProg) {
+    const parserSrc = document.getElementById('flowloom-parser').textContent;
+    const workerSrc = parserSrc + '\nself.onmessage=function(e){if(e.data==="ping"){self.postMessage({type:"pong"});return;}' +
+      'try{var r=FlowloomParser.parse(e.data,function(p,n){self.postMessage({type:"progress",p:p,n:n})});' +
+      'self.postMessage({type:"done",r:r},[r.pk.flow.buffer,r.pk.ts.buffer,r.pk.len.buffer,r.pk.dir.buffer]);}' +
+      'catch(err){self.postMessage({type:"error",message:String(err&&err.message||err)})}};';
+    const mainThread = () => new Promise((res, rej) => setTimeout(() => { try { res(FlowloomParser.parse(buf, onProg)); } catch (e) { rej(e); } }, 30));
+    let w;
+    try { w = new Worker(URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' }))); } catch (e) { return mainThread(); }
+    return new Promise((res, rej) => {
+      let ready = false;
+      const fallback = setTimeout(() => { if (!ready) { w.terminate(); mainThread().then(res, rej); } }, 2000);
+      w.onerror = (e) => { e.preventDefault(); if (!ready) { clearTimeout(fallback); w.terminate(); mainThread().then(res, rej); } else { w.terminate(); rej(new Error('Parser crashed')); } };
+      w.onmessage = (e) => {
+        const m = e.data;
+        if (m.type === 'pong') { ready = true; clearTimeout(fallback); w.postMessage(buf, [buf]); }
+        else if (m.type === 'progress') onProg(m.p, m.n);
+        else if (m.type === 'done') { w.terminate(); res(m.r); }
+        else if (m.type === 'error') { w.terminate(); rej(new Error(m.message)); }
+      };
+      w.postMessage('ping');
+    });
+  }
+
+  async function loadBuffer(buf, name) {
+    stopPlay();
+    showBusy('Parsing ' + name, 'Reading ' + fmtBytes(buf.byteLength) + '…', 0);
+    try {
+      const r = await parseCapture(buf, (p, n) => showBusy('Parsing ' + name, fmtInt(n) + ' packets · ' + Math.round(p * 100) + '%', p));
+      if (!r.flows.length) throw new Error(r.meta.packets ? 'No IP traffic found (link types: ' + r.meta.linktypes.join(', ') + ')' : 'The capture contains no packets');
+      prepare(r, name);
+      hideBusy();
+    } catch (e) {
+      hideBusy();
+      toast('Could not read ' + name + ': ' + e.message, 6000);
+    }
+  }
+
+  function prepare(r, name) {
+    const flows = r.flows;
+    const names = r.names;
+    for (const f of flows) {
+      f.pn = PROTO[f.proto] || String(f.proto);
+      f.svc = f.proto === 6 || f.proto === 17 ? f.sp + '/' + f.pn : f.pn;
+      f.sname = svcName(f);
+      f.name = (names[f.s] && names[f.s][0]) || null;
+      // broadcast / multicast: destination MAC group bit, group IP ranges, or x.x.x.255 when there is no MAC to go on
+      f.grp = f.mcast || isGroupIP(f.s) || (!f.l2 && /\.255$/.test(f.s));
+    }
+    const groupIPs = new Set(flows.filter((f) => f.grp).map((f) => f.s));
+    // packet order by time (pcaps are usually sorted already)
+    const n = r.pk.ts.length;
+    let order = null;
+    if (!r.meta.sorted) {
+      order = new Uint32Array(n);
+      for (let i = 0; i < n; i++) order[i] = i;
+      order.sort((a, b) => r.pk.ts[a] - r.pk.ts[b]);
+    }
+    const tsAt = order ? (i) => r.pk.ts[order[i]] : (i) => r.pk.ts[i];
+    // stable colors: rank by total bytes over the whole capture
+    const rank = (keyFn) => {
+      const m = new Map();
+      for (const f of flows) m.set(keyFn(f), (m.get(keyFn(f)) || 0) + f.bc + f.bs);
+      const out = new Map();
+      Array.from(m).sort((a, b) => b[1] - a[1]).forEach(([k], i) => out.set(k, i < 8 ? i + 1 : 0));
+      return out;
+    };
+    // suggestions for autocomplete
+    const top = (keyFn, label) => {
+      const m = new Map();
+      for (const f of flows) { const k = keyFn(f); if (k == null) continue; m.set(k, (m.get(k) || 0) + f.bc + f.bs); }
+      return Array.from(m).sort((a, b) => b[1] - a[1]).slice(0, 60).map(([k, v]) => ({ v: String(k), d: label ? label(k, v) : fmtBytes(v) }));
+    };
+    const hostNames = new Map();
+    for (const f of flows) {
+      for (const h of [f.name, f.sni, ...(f.http || []).map((x) => x.host)]) if (h) hostNames.set(h, (hostNames.get(h) || 0) + f.bc + f.bs);
+    }
+    D = {
+      name, meta: r.meta, flows, names, macs: r.macs, arp: r.arp, groupIPs, pk: r.pk, order, tsAt, n,
+      t0: r.meta.start, t1: r.meta.end,
+      colSrc: rank((f) => f.c), colSvc: rank((f) => f.svc),
+      sugg: {
+        src: top((f) => f.c, (k, v) => fmtBytes(v)),
+        dst: top((f) => f.s, (k, v) => (names[k] ? names[k][0] + ' · ' : '') + fmtBytes(v)),
+        dport: top((f) => (f.sp ? f.sp : null), (k) => SERVICES[k] || ''),
+        svc: top((f) => f.svc, (k) => { const p = parseInt(k, 10); return (k.endsWith('/udp') && p === 443) ? 'quic' : SERVICES[p] || ''; }),
+        proto: top((f) => f.pn),
+        host: Array.from(hostNames).sort((a, b) => b[1] - a[1]).slice(0, 60).map(([k, v]) => ({ v: k, d: fmtBytes(v) })),
+        method: top((f) => (f.http ? f.http[0].method : null)),
+      },
+    };
+    D.sugg.ip = D.sugg.src.concat(D.sugg.dst).slice(0, 60);
+    D.sugg.sni = D.sugg.host;
+    D.sugg.port = D.sugg.dport;
+    S.win = null; S.sel = null; S.extra = { s: 0, v: 0, d: 0 };
+    // one source host means every band would share a colour: colour by service instead
+    S.colorBy = new Set(flows.map((f) => f.c)).size <= 1 ? 'svc' : 'src';
+    $('#colorby').querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.v === S.colorBy)));
+    renderSub();
+    render({ anim: 0, timeline: true });
+    setDetail(null);
+  }
+
+  // ------------------------------------------------------------ query language
+  const FIELDS = [
+    ['src', 'source (client) IP, CIDR or glob'], ['dst', 'destination (server) IP or name'], ['ip', 'either side'],
+    ['sport', 'source port'], ['dport', 'destination port, range or list'], ['port', 'either port'],
+    ['svc', 'service, e.g. 443/tcp'], ['proto', 'tcp, udp, icmp…'], ['host', 'DNS name, SNI or HTTP Host'],
+    ['sni', 'TLS server name'], ['method', 'HTTP method'], ['uri', 'HTTP path'], ['ua', 'HTTP user agent'],
+    ['bytes>', 'conversation bytes, e.g. bytes>1M'], ['sent>', 'bytes sent by source'], ['recv>', 'bytes received'],
+    ['packets>', 'conversation packets'], ['sessions>', 'sessions in conversation'],
+  ];
+  const ALIAS = { client: 'src', source: 'src', server: 'dst', dest: 'dst', destination: 'dst', cport: 'sport', service: 'svc', name: 'host', url: 'uri', protocol: 'proto' };
+
+  function globRe(v) {
+    return new RegExp('^' + v.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i');
+  }
+  function textMatcher(v) {
+    v = v.toLowerCase();
+    if (v.includes('*')) { const re = globRe(v); return (s) => !!s && re.test(s); }
+    return (s) => !!s && s.toLowerCase().includes(v);
+  }
+  function ipMatcher(v) {
+    const cidr = v.match(/^(\d+\.\d+\.\d+\.\d+)\/(\d+)$/);
+    if (cidr) {
+      const toN = (ip) => ip.split('.').reduce((a, o) => (a * 256) + (+o), 0);
+      const bits = +cidr[2];
+      const base = toN(cidr[1]);
+      const size = Math.pow(2, 32 - bits);
+      const lo = Math.floor(base / size) * size;
+      return (ip) => /^\d+\.\d+\.\d+\.\d+$/.test(ip) && (toN(ip) >= lo && toN(ip) < lo + size);
+    }
+    if (v.includes('*')) { const re = globRe(v); return (ip) => re.test(ip); }
+    if (/[a-z]/i.test(v) && !v.includes(':')) {   // a name where an IP was expected
+      const t = textMatcher(v);
+      return (ip) => !!D.names[ip] && D.names[ip].some(t);
+    }
+    if (v.endsWith('.') || v.endsWith(':')) return (ip) => ip.startsWith(v);
+    return (ip) => ip === v.toLowerCase();
+  }
+  function portMatcher(v) {
+    const parts = v.split(',').map((p) => {
+      const r = p.match(/^(\d+)-(\d+)$/);
+      if (r) return [+r[1], +r[2]];
+      if (/^\d+$/.test(p)) return [+p, +p];
+      return null;
+    });
+    if (parts.some((p) => !p)) return null;
+    return (port) => parts.some(([a, b]) => port >= a && port <= b);
+  }
+  function unit(n, u) { return n * ({ k: 1e3, m: 1e6, g: 1e9 }[(u || '').toLowerCase()] || 1); }
+
+  function compileQuery(q) {
+    const tokens = (q.match(/(?:[^\s"]+|"[^"]*")+/g) || []);
+    const flowGroups = new Map();   // field|neg -> [matchers]
+    const convTests = [];
+    const errors = [];
+    for (let tok of tokens) {
+      let neg = false;
+      if (tok[0] === '!' || (tok[0] === '-' && tok.length > 1 && !/^-\d/.test(tok))) { neg = true; tok = tok.slice(1); }
+      tok = tok.replace(/"/g, '');
+      if (!tok) continue;
+      const num = tok.match(/^(bytes|sent|recv|received|packets|pkts|sessions)(>=|<=|>|<|=)(\d+(?:\.\d+)?)([kmg]?)b?$/i);
+      if (num) {
+        const key = { received: 'recv', pkts: 'packets' }[num[1].toLowerCase()] || num[1].toLowerCase();
+        const val = unit(+num[3], num[4]);
+        const op = num[2];
+        const get = (c) => key === 'bytes' ? c.bc + c.bs : key === 'sent' ? c.bc : key === 'recv' ? c.bs : key === 'packets' ? c.pc + c.ps : c.n;
+        const cmp = { '>': (a) => a > val, '<': (a) => a < val, '>=': (a) => a >= val, '<=': (a) => a <= val, '=': (a) => a === val }[op];
+        convTests.push(neg ? (c) => !cmp(get(c)) : (c) => cmp(get(c)));
+        continue;
+      }
+      const kv = tok.match(/^([a-z]+):(.+)$/i);
+      let field, m;
+      if (kv) {
+        field = kv[1].toLowerCase();
+        field = ALIAS[field] || field;
+        const v = kv[2];
+        switch (field) {
+          case 'src': { const t = ipMatcher(v); m = (f) => t(f.c); break; }
+          case 'dst': { const t = ipMatcher(v); m = (f) => t(f.s); break; }
+          case 'ip': { const t = ipMatcher(v); m = (f) => t(f.c) || t(f.s); break; }
+          case 'sport': { const t = portMatcher(v); m = t && ((f) => t(f.cp)); break; }
+          case 'dport': { const t = portMatcher(v); m = t && ((f) => t(f.sp)); break; }
+          case 'port': { const t = portMatcher(v); m = t && ((f) => t(f.cp) || t(f.sp)); break; }
+          case 'proto': { const lv = v.toLowerCase(); m = (f) => f.pn === lv || String(f.proto) === lv; break; }
+          case 'svc': {
+            const lv = v.toLowerCase();
+            m = (f) => f.svc === lv || f.svc.split('/')[0] === lv || f.sname === lv;
+            break;
+          }
+          case 'host': { const t = textMatcher(v); m = (f) => t(f.name) || t(f.sni) || (!!f.http && f.http.some((h) => t(h.host))) || (!!D.names[f.s] && D.names[f.s].some(t)); break; }
+          case 'sni': { const t = textMatcher(v); m = (f) => t(f.sni); break; }
+          case 'method': { const lv = v.toUpperCase(); m = (f) => !!f.http && f.http.some((h) => h.method === lv); break; }
+          case 'uri': { const t = textMatcher(v); m = (f) => !!f.http && f.http.some((h) => t(h.uri)); break; }
+          case 'ua': { const t = textMatcher(v); m = (f) => !!f.http && f.http.some((h) => t(h.ua)); break; }
+          default: errors.push('Unknown field “' + field + '”'); continue;
+        }
+        if (!m) { errors.push('Bad value in “' + tok + '”'); continue; }
+      } else {
+        field = '*' + tok;  // free text — each word is its own AND group
+        const t = textMatcher(tok);
+        m = (f) => t(f.c) || t(f.s) || t(f.name) || t(f.sni) || t(f.svc) || t(f.sname) || (!!f.http && f.http.some((h) => t(h.host) || t(h.uri)));
+      }
+      const key = field + '|' + (neg ? 1 : 0);
+      if (!flowGroups.has(key)) flowGroups.set(key, { neg, ms: [] });
+      flowGroups.get(key).ms.push(m);
+    }
+    const groups = Array.from(flowGroups.values());
+    return {
+      errors,
+      flow: (f) => groups.every((g) => {
+        const hit = g.ms.some((m) => m(f));
+        return g.neg ? !hit : hit;
+      }),
+      conv: (c) => convTests.every((t) => t(c)),
+      empty: !groups.length && !convTests.length,
+    };
+  }
+
+  // ------------------------------------------------------------ compute a view
+  function lowerBound(t) {
+    let lo = 0, hi = D.n;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (D.tsAt(mid) < t) lo = mid + 1; else hi = mid; }
+    return lo;
+  }
+
+  function metricOf(c) {
+    switch (S.metric) {
+      case 'sent': return c.bc;
+      case 'recv': return c.bs;
+      case 'packets': return c.pc + c.ps;
+      case 'sessions': return c.n;
+      default: return c.bc + c.bs;
+    }
+  }
+  function fmtMetric(v) {
+    return S.metric === 'packets' ? fmtInt(v) + ' pkts' : S.metric === 'sessions' ? fmtInt(v) + (v === 1 ? ' session' : ' sessions') : fmtBytes(v);
+  }
+
+  function computeView() {
+    const Q = compileQuery(S.query);
+    $('#qbox').classList.toggle('bad', Q.errors.length > 0);
+    $('#qbox').title = Q.errors.join('\n');
+    const flows = D.flows;
+    const mask = new Uint8Array(flows.length);
+    for (let i = 0; i < flows.length; i++) mask[i] = (S.hideGroup && flows[i].grp) ? 0 : (Q.empty || Q.flow(flows[i])) ? 1 : 0;
+
+    let W = null;
+    if (S.win) {
+      W = { bc: new Float64Array(flows.length), bs: new Float64Array(flows.length), pc: new Uint32Array(flows.length), ps: new Uint32Array(flows.length) };
+      const a = lowerBound(S.win[0]), z = lowerBound(S.win[1]);
+      const { flow, len, dir } = D.pk;
+      for (let k = a; k < z; k++) {
+        const i = D.order ? D.order[k] : k;
+        const fi = flow[i];
+        if (!mask[fi]) continue;
+        if (dir[i]) { W.bs[fi] += len[i]; W.ps[fi]++; } else { W.bc[fi] += len[i]; W.pc[fi]++; }
+      }
+    }
+    const convMap = new Map();
+    for (let i = 0; i < flows.length; i++) {
+      if (!mask[i]) continue;
+      const f = flows[i];
+      let bc = f.bc, bs = f.bs, pc = f.pc, ps = f.ps;
+      if (W) { bc = W.bc[i]; bs = W.bs[i]; pc = W.pc[i]; ps = W.ps[i]; if (!pc && !ps) continue; }
+      const key = f.c + '|' + f.s + '|' + f.svc;
+      let c = convMap.get(key);
+      if (!c) {
+        c = { key, c: f.c, s: f.s, svc: f.svc, sp: f.sp, proto: f.proto, pn: f.pn, sname: f.sname, name: f.name, grp: f.grp, flows: [], bc: 0, bs: 0, pc: 0, ps: 0, n: 0, first: Infinity, last: -Infinity };
+        convMap.set(key, c);
+      }
+      c.flows.push(i);
+      c.bc += bc; c.bs += bs; c.pc += pc; c.ps += ps; c.n++;
+      if (f.first < c.first) c.first = f.first;
+      if (f.last > c.last) c.last = f.last;
+    }
+    const convs = [];
+    for (const c of convMap.values()) {
+      if (!Q.conv(c)) { convMap.delete(c.key); continue; }
+      c.v = metricOf(c);
+      if (c.v <= 0) { convMap.delete(c.key); continue; }
+      convs.push(c);
+    }
+    convs.sort((a, b) => b.v - a.v);
+    return { convs, convMap, mask, total: new Set(flows.map((f) => f.c + '|' + f.s + '|' + f.svc)).size };
+  }
+
+  // ------------------------------------------------------------ graph
+  function scaleFn() {
+    if (S.scale === 'sqrt') return Math.sqrt;
+    if (S.scale === 'log') return (v) => Math.log1p(v) + 0.2;
+    return (v) => v;
+  }
+
+  function buildGraph(view, H) {
+    const auto = Math.max(5, Math.floor(H / 21));
+    const cols = [
+      { k: 's', key: (c) => c.c },
+      { k: 'v', key: (c) => c.svc },
+      { k: 'd', key: (c) => c.s },
+    ];
+    const keep = {};
+    const counts = {};
+    for (const col of cols) {
+      const tot = new Map();
+      for (const c of view.convs) tot.set(col.key(c), (tot.get(col.key(c)) || 0) + c.v);
+      const ranked = Array.from(tot).sort((a, b) => b[1] - a[1]);
+      let lim = auto + S.extra[col.k];
+      if (ranked.length <= lim + 1) lim = ranked.length;
+      keep[col.k] = new Set(ranked.slice(0, lim).map((r) => r[0]));
+      counts[col.k] = { all: ranked.length, shown: Math.min(lim, ranked.length), other: ranked.length - lim };
+    }
+    const sc = scaleFn();
+    const paths = new Map();
+    for (const c of view.convs) {
+      const ids = cols.map((col) => { const k = col.key(c); return col.k + ':' + (keep[col.k].has(k) ? k : '*'); });
+      const pk = ids.join('>');
+      let p = paths.get(pk);
+      if (!p) { p = { key: pk, ids, v: 0, convs: [] }; paths.set(pk, p); }
+      p.v += c.v;
+      p.convs.push(c);
+    }
+    // guard against pathological fan-out
+    let plist = Array.from(paths.values()).sort((a, b) => b.v - a.v);
+    if (plist.length > 900) plist = plist.slice(0, 900);
+    const nodes = new Map();
+    const node = (id) => {
+      let nd = nodes.get(id);
+      if (!nd) {
+        const col = id[0], key = id.slice(2);
+        const other = key === '*';
+        nd = { id, col, key, other, raw: 0, paths: [], convN: 0 };
+        if (other) nd.count = counts[col].other;
+        nodes.set(id, nd);
+      }
+      return nd;
+    };
+    const links = [];
+    for (const p of plist) {
+      const [a, b, z] = p.ids.map(node);
+      const w = sc(p.v);
+      a.raw += p.v; b.raw += p.v; z.raw += p.v;
+      for (const nd of [a, b, z]) { nd.paths.push(p.key); nd.convN += p.convs.length; }
+      p.color = S.colorBy === 'src' ? (a.other ? 0 : D.colSrc.get(a.key) || 0) : (b.other ? 0 : D.colSvc.get(b.key) || 0);
+      links.push({ key: p.key + '#1', path: p, source: a.id, target: b.id, value: w });
+      links.push({ key: p.key + '#2', path: p, source: b.id, target: z.id, value: w });
+    }
+    return { nodes: Array.from(nodes.values()), links, counts, paths: new Map(plist.map((p) => [p.key, p])) };
+  }
+
+  // ------------------------------------------------------------ rendering: sankey
+  const svg = d3.select('#sk').on('mouseleave', () => { if (S.hover) { S.hover = null; applyFocus(); hideTip(); } });
+  const gLinks = svg.append('g');
+  const gNodes = svg.append('g');
+  const chartEl = $('#chart');
+  const tip = $('#tip');
+
+  function nodeLabel(nd) {
+    const narrow = chartEl.clientWidth < 760;
+    if (nd.other) return { main: 'Other (' + nd.count + ')', sub: '' };
+    if (nd.col === 's') return { main: nd.key, sub: '', mono: true };
+    if (nd.col === 'v') {
+      const p = parseInt(nd.key, 10);
+      const sname = nd.key === '443/udp' ? 'quic' : (SERVICES[p] && nd.key.includes('/') ? SERVICES[p] : '');
+      return { main: nd.key, sub: narrow ? '' : sname, mono: true };
+    }
+    const nm = D.names[nd.key] && D.names[nd.key][0];
+    if (!nm) return { main: nd.key, sub: '', mono: true };
+    return { main: nm, sub: narrow ? '' : nd.key };
+  }
+
+  // text measuring for label gutters
+  const measureCtx = document.createElement('canvas').getContext('2d');
+  let fonts = null;
+  function textW(str, kind) {
+    if (!fonts) {
+      const cs = getComputedStyle(document.documentElement);
+      const mono = cs.getPropertyValue('--mono') || 'monospace', sans = cs.getPropertyValue('--sans') || 'sans-serif';
+      fonts = { mono: '11px ' + mono, sans: '11.5px ' + sans, sub: '10.5px ' + mono };
+    }
+    measureCtx.font = fonts[kind];
+    return measureCtx.measureText(str).width;
+  }
+  function labelW(L) {
+    return textW(L.main, L.mono ? 'mono' : 'sans') + (L.sub ? 6 + textW(L.sub, 'sub') : 0);
+  }
+  function fitLabel(L, cap) {
+    if (labelW(L) <= cap) return L;
+    const out = { ...L, sub: '' };
+    if (labelW(out) <= cap) return out;
+    let s = out.main;
+    while (s.length > 4 && textW('…' + s, L.mono ? 'mono' : 'sans') > cap) s = s.slice(1);
+    out.main = '…' + s;
+    return out;
+  }
+
+  function render(opt) {
+    if (!D) return;
+    opt = opt || {};
+    const anim = opt.anim == null ? 450 : opt.anim;
+    const view = computeView();
+    const W = chartEl.clientWidth;
+    const baseH = chartEl.clientHeight - 30;
+    const H0 = Math.max(220, baseH - 16);
+    // a column expanded past the screen grows the chart; the section scrolls
+    const maxCol = Math.max(...['s', 'v', 'd'].map((k) => S.extra[k]));
+    const H = maxCol ? Math.max(H0, H0 + maxCol * 18) : H0;
+    const g = buildGraph(view, H0);
+    VIEW = { ...view, graph: g };
+
+    svg.attr('width', W).attr('height', H + 16);
+    $('#empty').classList.toggle('on', g.links.length === 0);
+
+    const padX = 14;
+    // label gutters: source labels sit left of their nodes, destination labels right of theirs, clear of the bands
+    const narrowW = W < 760;
+    const capL = Math.max(60, W * (narrowW ? 0.24 : 0.17)), capR = Math.max(80, W * (narrowW ? 0.3 : 0.3));
+    let needL = 0, needR = 0;
+    for (const nd of g.nodes) {
+      if (nd.col === 's') { nd.L = fitLabel(nodeLabel(nd), capL); needL = Math.max(needL, labelW(nd.L)); }
+      else if (nd.col === 'd') { nd.L = fitLabel(nodeLabel(nd), capR); needR = Math.max(needR, labelW(nd.L)); }
+      else nd.L = nodeLabel(nd);
+    }
+    const gutL = padX + Math.ceil(needL) + 8, gutR = padX + Math.ceil(needR) + 8;
+    const maxNodes = Math.max(1, ...['s', 'v', 'd'].map((k) => g.nodes.filter((n) => n.col === k).length));
+    const pad = Math.max(2, Math.min(14, (H * 0.35) / maxNodes));
+    const Hs = Math.min(H, 110 + maxNodes * 64);   // a handful of nodes shouldn't become giant slabs
+    const sk = d3.sankey()
+      .nodeId((d) => d.id)
+      .nodeAlign(d3.sankeyJustify)
+      .nodeWidth(9)
+      .nodePadding(pad)
+      .nodeSort((a, b) => (a.other - b.other) || (b.value - a.value))
+      .extent([[gutL, 6], [W - gutR, Hs]]);
+    if (g.links.length) sk({ nodes: g.nodes, links: g.links });
+
+    // column x positions for headers
+    const colX = { s: padX, v: null, d: W - padX };
+    let svcLabelW = 0;
+    for (const nd of g.nodes) if (nd.col === 'v') { if (colX.v == null) colX.v = nd.x0; svcLabelW = Math.max(svcLabelW, labelW(nd.L)); }
+    VIEW.zones = colX.v == null ? [] : [[0, gutL], [colX.v, colX.v + 9 + svcLabelW + 12], [W - gutR, W]];
+    const c = g.counts;
+    const hdr = [
+      ['Source', c.s, 'left:' + colX.s + 'px'],
+      ['Service', c.v, colX.v != null ? 'left:' + colX.v + 'px' : 'left:50%'],
+      ['Destination', c.d, 'right:' + padX + 'px'],
+    ];
+    $('#cols').innerHTML = g.links.length ? hdr.map(([t, n, pos]) => '<div style="' + pos + '">' + t + ' <span>' + (n ? n.all : 0) + '</span></div>').join('') : '';
+
+    const t = svg.transition().duration(anim).ease(d3.easeCubicOut);
+    const linkPath = d3.sankeyLinkHorizontal();
+
+    gLinks.selectAll('path.lnk')
+      .data(g.links, (d) => d.key)
+      .join(
+        (enter) => enter.append('path').attr('class', 'lnk')
+          .attr('d', linkPath).attr('stroke-width', 0)
+          .call((e) => e.transition(t).attr('stroke-width', (d) => Math.max(1, d.width))),
+        (update) => update.call((u) => u.transition(t).attr('d', linkPath).attr('stroke-width', (d) => Math.max(1, d.width))),
+        (exit) => exit.call((x) => x.transition(t).attr('stroke-width', 0).remove()),
+      )
+      .style('stroke', (d) => 'var(--c' + d.path.color + ')')
+      .on('mouseenter', (e, d) => { S.hover = { type: 'path', key: d.path.key }; applyFocus(); showTip(e, d.path); })
+      .on('mousemove', moveTip)
+      .on('mouseleave', () => { S.hover = null; applyFocus(); hideTip(); })
+      .on('click', (e, d) => { e.stopPropagation(); select({ type: 'path', key: d.path.key }); });
+
+    // label collision pass per column
+    const shown = new Set();
+    for (const col of ['s', 'v', 'd']) {
+      // "Other" first, then bigger nodes win; a label needs 13px of clearance from every label already placed
+      const placed = [];
+      g.nodes.filter((n) => n.col === col)
+        .sort((a, b) => (b.other - a.other) || ((b.y1 - b.y0) - (a.y1 - a.y0)))
+        .forEach((n) => {
+          const cy = (n.y0 + n.y1) / 2;
+          if (placed.every((y) => Math.abs(y - cy) >= 13)) { shown.add(n.id); placed.push(cy); }
+        });
+    }
+
+    const nsel = gNodes.selectAll('g.nd')
+      .data(g.nodes, (d) => d.id)
+      .join(
+        (enter) => {
+          const ge = enter.append('g').attr('class', 'nd').attr('opacity', 0)
+            .attr('transform', (d) => 'translate(' + d.x0 + ',' + d.y0 + ')');
+          ge.append('rect');
+          ge.append('text').attr('class', 'lbl');
+          return ge;
+        },
+        (update) => update,
+        (exit) => exit.call((x) => x.transition(t).attr('opacity', 0).remove()),
+      )
+      .classed('other', (d) => d.other);
+    nsel.transition(t).attr('opacity', 1).attr('transform', (d) => 'translate(' + d.x0 + ',' + d.y0 + ')');
+    nsel.select('rect')
+      .style('fill', (d) => d.other ? null : d.col === 's' ? 'var(--c' + (D.colSrc.get(d.key) || 0) + ')' : d.col === 'v' ? 'var(--c' + (S.colorBy === 'svc' ? (D.colSvc.get(d.key) || 0) : 0) + ')' : 'var(--c0)')
+      .transition(t)
+      .attr('width', (d) => d.x1 - d.x0)
+      .attr('height', (d) => Math.max(1, d.y1 - d.y0));
+    nsel.select('text').each(function (d) {
+      const L = d.L || nodeLabel(d);
+      const right = d.col !== 's';
+      const sel = d3.select(this);
+      sel.attr('text-anchor', right ? 'start' : 'end')
+        .classed('mono', !!L.mono && !L.sub)
+        .classed('hide', !shown.has(d.id));
+      sel.selectAll('tspan').remove();
+      sel.append('tspan').attr('class', L.mono ? 'mono' : null).style('font-family', L.mono ? 'var(--mono)' : null).text(L.main);
+      if (L.sub) sel.append('tspan').attr('class', 'ip').attr('dx', 6).text(L.sub);
+      sel.transition(t)
+        .attr('x', right ? (d.x1 - d.x0) + 6 : -6)
+        .attr('y', (d.y1 - d.y0) / 2)
+        .attr('dy', '0.35em');
+    });
+    nsel
+      .on('mouseenter', (e, d) => { S.hover = { type: 'node', key: d.id }; applyFocus(); showNodeTip(e, d); })
+      .on('mousemove', moveTip)
+      .on('mouseleave', () => { S.hover = null; applyFocus(); hideTip(); })
+      .on('click', (e, d) => {
+        e.stopPropagation();
+        if (d.other) { S.extra[d.col] += 20; render(); return; }
+        select({ type: 'node', key: d.id });
+      });
+
+    // keep the selection only while it still exists in this view
+    if (S.sel && !selectionAlive()) S.sel = null;
+    applyFocus();
+    if (opt.timeline) drawTimeline(view);
+    renderSub(view);
+    if (!opt.keepDetail) refreshDetail();
+  }
+
+  function selectionAlive() {
+    const s = S.sel;
+    if (s.type === 'conv') return VIEW.convMap.has(s.key);
+    if (s.type === 'path') return VIEW.graph.paths.has(s.key);
+    if (s.type === 'node') return VIEW.graph.nodes.some((n) => n.id === s.key);
+    return true;
+  }
+
+  function focusKeys() {
+    const f = S.hover || (S.sel && S.sel.type !== 'help' && S.sel.type !== 'overview' ? S.sel : null);
+    if (!f || !VIEW) return null;
+    const g = VIEW.graph;
+    if (f.type === 'path') return new Set([f.key]);
+    if (f.type === 'node') { const nd = g.nodes.find((n) => n.id === f.key); return nd ? new Set(nd.paths) : null; }
+    if (f.type === 'conv') {
+      for (const p of g.paths.values()) if (p.convs.some((c) => c.key === f.key)) return new Set([p.key]);
+    }
+    return null;
+  }
+
+  function applyFocus() {
+    const keys = focusKeys();
+    svg.classed('focus', !!keys);
+    if (!keys) return;
+    const hotNodes = new Set();
+    for (const k of keys) for (const id of k.split('>')) hotNodes.add(id);
+    gLinks.selectAll('path.lnk').classed('hot', (d) => keys.has(d.path.key));
+    gNodes.selectAll('g.nd').classed('hot', (d) => hotNodes.has(d.id));
+    // bring the hot bands forward
+    gLinks.selectAll('path.lnk.hot').raise();
+  }
+
+  // ------------------------------------------------------------ tooltip
+  function placeTip(e) {
+    const pad = 16;
+    const r = tip.getBoundingClientRect();
+    const w = r.width, h = r.height, cx = e.clientX, cy = e.clientY;
+    const inChart = e.target && e.target.closest && e.target.closest('#sk');
+    const box = $('#sk').getBoundingClientRect();
+    const zones = inChart && VIEW && VIEW.zones ? VIEW.zones.map(([a, z]) => [box.left + a, box.left + z]) : [];
+    const below = cy + pad, above = cy - h - pad;
+    const cands = [[cx + pad, below], [cx - w - pad, below], [cx + pad, above], [cx - w - pad, above]];
+    // also try centring the tip in the band-only gap the cursor is in
+    const edges = [box.left, ...zones.flat(), box.right].sort((a, b) => a - b);
+    for (let i = 0; i < edges.length - 1; i++) {
+      const g0 = edges[i], g1 = edges[i + 1];
+      if (cx >= g0 && cx <= g1 && g1 - g0 >= w + 8 && !zones.some(([a, z]) => g0 >= a && g1 <= z)) {
+        const x = Math.min(Math.max(cx - w / 2, g0 + 4), g1 - w - 4);
+        cands.push([x, below], [x, above]);
+      }
+    }
+    let best = cands[0], bestScore = Infinity;
+    cands.forEach(([x, y], i) => {
+      let s = 0;
+      if (x < 4 || x + w > window.innerWidth - 4) s += 1e6;
+      if (y < 4 || y + h > window.innerHeight - 4) s += 1e6;
+      for (const [a, z] of zones) s += Math.max(0, Math.min(x + w, z) - Math.max(x, a)) * 10;
+      s += i * 0.5;
+      if (s < bestScore) { bestScore = s; best = [x, y]; }
+    });
+    tip.style.left = Math.max(4, Math.min(best[0], window.innerWidth - w - 4)) + 'px';
+    tip.style.top = Math.max(4, Math.min(best[1], window.innerHeight - h - 4)) + 'px';
+  }
+  function moveTip(e) { placeTip(e); }
+  function hideTip() { tip.classList.remove('on'); }
+  function pathTitle(p) {
+    return p.ids.map((id) => {
+      const k = id.slice(2);
+      if (k === '*') return 'Other';
+      if (id[0] === 'd' && D.names[k]) return D.names[k][0];
+      return k;
+    }).join('  →  ');
+  }
+  function showTip(e, p) {
+    const bc = d3.sum(p.convs, (c) => c.bc), bs = d3.sum(p.convs, (c) => c.bs), n = d3.sum(p.convs, (c) => c.n);
+    tip.innerHTML = '<div class="t">' + esc(pathTitle(p)) + '</div>' +
+      '<div class="r"><span>Sent</span><b>' + fmtBytes(bc) + '</b></div>' +
+      '<div class="r"><span>Received</span><b>' + fmtBytes(bs) + '</b></div>' +
+      '<div class="r"><span>Sessions</span><b>' + fmtInt(n) + '</b></div>' +
+      (p.convs.length > 1 ? '<div class="r"><span>Conversations</span><b>' + p.convs.length + '</b></div>' : '');
+    tip.classList.add('on');
+    placeTip(e);
+  }
+  function showNodeTip(e, nd) {
+    const L = nodeLabel(nd);
+    const title = nd.other ? 'Other: ' + nd.count + ' more, click to expand' : (nd.col === 'd' && D.names[nd.key] ? D.names[nd.key].join(', ') + '  ' + nd.key : nd.key + (L.sub ? ' ' + L.sub : ''));
+    tip.innerHTML = '<div class="t">' + esc(title) + '</div>' +
+      '<div class="r"><span>' + esc({ bytes: 'Bytes', sent: 'Sent', recv: 'Received', packets: 'Packets', sessions: 'Sessions' }[S.metric]) + '</span><b>' + fmtMetric(nd.raw) + '</b></div>' +
+      '<div class="r"><span>Conversations</span><b>' + fmtInt(nd.convN) + '</b></div>';
+    tip.classList.add('on');
+    placeTip(e);
+  }
+
+  // ------------------------------------------------------------ subheader
+  function renderSub(view) {
+    if (!D) return;
+    const m = D.meta;
+    const parts = [
+      '<span><b>' + esc(D.name) + '</b> · ' + esc(m.format) + '</span>',
+      '<span>' + fmtInt(m.packets) + ' packets</span>',
+      '<span>' + fmtInt(D.flows.length) + ' sessions</span>',
+      '<span>' + fmtBytes(m.bytes) + '</span>',
+      '<span>' + fmtDur(D.t1 - D.t0) + ' from ' + fmtStamp(new Date(D.t0 * 1000)) + '</span>',
+    ];
+    if (view) parts.push('<span>Showing <b>' + fmtInt(view.convs.length) + '</b> of ' + fmtInt(view.total) + ' conversations</span>');
+    if (m.nonIp) {
+      const kinds = Object.keys(m.l2 || {});
+      parts.push('<span class="l2" tabindex="0" data-tip="l2">' + fmtInt(m.nonIp) + ' non-IP (' + esc(kinds.slice(0, 2).join(', ') + (kinds.length > 2 ? '…' : '')) + ')</span>');
+    }
+    if (D.groupIPs.size) {
+      const nGroup = D.flows.filter((f) => f.grp).length;
+      parts.push('<button class="chip" id="bcast" aria-pressed="' + S.hideGroup + '" title="' + nGroup + ' broadcast and multicast sessions (subnet broadcast, SSDP, mDNS…)">' + (S.hideGroup ? 'Broadcast hidden' : 'Hide broadcast') + '</button>');
+    }
+    if (m.unsupported) parts.push('<span class="err">' + fmtInt(m.unsupported) + ' frames could not be decoded</span>');
+    $('#sub').innerHTML = parts.join('');
+  }
+
+  // ------------------------------------------------------------ analysis helpers
+  function periodicity(c) {
+    if (c._per !== undefined) return c._per;
+    let res = null;
+    if (c.n >= 5) {
+      const starts = c.flows.map((i) => D.flows[i].first).sort((a, b) => a - b);
+      const iv = [];
+      for (let i = 1; i < starts.length; i++) iv.push(starts[i] - starts[i - 1]);
+      const med = d3.median(iv);
+      if (med >= 2) {
+        const inl = iv.filter((x) => Math.abs(x - med) <= med * 0.1);
+        const jitter = inl.length > 1 ? d3.deviation(inl) / med : 0;
+        if (inl.length / iv.length >= 0.8 && jitter <= 0.05) res = { med, within: inl.length, of: iv.length, jitter };
+      }
+    }
+    c._per = res;
+    return res;
+  }
+  function noDns(c) {
+    return D.meta.dnsSeen && (c.proto === 6 || c.proto === 17) && !isPrivate(c.s) && !c.grp && !D.names[c.s] &&
+      c.sp !== 53 && c.sp !== 123 && !c.flows.some((i) => D.flows[i].sni);
+  }
+  function tagsFor(c) {
+    const t = [];
+    const per = c.grp ? null : periodicity(c);   // broadcast/multicast announcements are periodic by design
+    if (per) t.push(['w', 'periodic ~' + fmtDur(per.med)]);
+    if (noDns(c)) t.push(['w', 'no DNS lookup']);
+    if (c.bc >= 1e6 && c.bc > 3 * c.bs) t.push(['w', 'upload heavy']);
+    if (c.flows.some((i) => D.flows[i].http)) t.push(['', 'cleartext HTTP']);
+    return t;
+  }
+  const tagHTML = (t) => t.map(([k, s]) => '<span class="tag ' + k + '">' + esc(s) + '</span>').join('');
+  function convLabel(c) {
+    return c.c + ' → ' + (c.name || c.s) + ' :' + c.svc;
+  }
+  function convRow(c, extraSub) {
+    const color = S.colorBy === 'src' ? (D.colSrc.get(c.c) || 0) : (D.colSvc.get(c.svc) || 0);
+    return '<div class="row" data-conv="' + esc(c.key) + '"><span class="sw" style="background:var(--c' + color + ')"></span>' +
+      '<div class="m"><div>' + esc(convLabel(c)) + '</div><div>' + (extraSub || (fmtInt(c.n) + (c.n === 1 ? ' session · ↑ ' : ' sessions · ↑ ') + fmtBytes(c.bc) + ' ↓ ' + fmtBytes(c.bs))) + '</div>' +
+      '<div>' + tagHTML(tagsFor(c)) + '</div></div><div class="v">' + fmtMetric(c.v) + '</div></div>';
+  }
+
+  // ------------------------------------------------------------ detail panel
+  const detail = $('#detail');
+  function select(sel) {
+    S.sel = sel;
+    applyFocus();
+    refreshDetail();
+    detail.classList.add('open');
+  }
+  function setDetail(sel) { S.sel = sel; refreshDetail(); }
+
+  function refreshDetail() {
+    if (!D || !VIEW) return;
+    const s = S.sel;
+    let html;
+    if (!s) html = overviewHTML();
+    else if (s.type === 'help') html = helpHTML();
+    else if (s.type === 'conv') html = convHTML(VIEW.convMap.get(s.key));
+    else if (s.type === 'path') html = pathHTML(VIEW.graph.paths.get(s.key));
+    else if (s.type === 'node') html = nodeHTML(VIEW.graph.nodes.find((n) => n.id === s.key));
+    detail.innerHTML = html || overviewHTML();
+  }
+
+  function overviewHTML() {
+    const v = VIEW;
+    const notable = v.convs.map((c) => ({ c, t: tagsFor(c).filter((x) => x[0] === 'w') }))
+      .filter((x) => x.t.length).sort((a, b) => b.t.length - a.t.length || b.c.bc - a.c.bc).slice(0, 6);
+    const bc = d3.sum(v.convs, (c) => c.bc), bs = d3.sum(v.convs, (c) => c.bs);
+    const hosts = new Set(v.convs.map((c) => c.c)).size;
+    let h = '<h2>' + (S.win ? 'Time window' : 'Capture overview') + '</h2>' +
+      '<div class="kicker">' + (S.query ? 'Filtered: <code>' + esc(S.query) + '</code>' : 'All traffic') + (S.win ? ' · ' + fmtClock(new Date(S.win[0] * 1000)) + '–' + fmtClock(new Date(S.win[1] * 1000)) : '') + '</div>' +
+      '<div class="grid">' +
+      '<div class="stat"><div>Sent by sources</div><b>' + fmtBytes(bc) + '</b></div>' +
+      '<div class="stat"><div>Received</div><b>' + fmtBytes(bs) + '</b></div>' +
+      '<div class="stat"><div>Source hosts</div><b>' + fmtInt(hosts) + '</b></div>' +
+      '<div class="stat"><div>Conversations</div><b>' + fmtInt(v.convs.length) + '</b></div></div>';
+    h += '<h3>Worth a look</h3>';
+    const arpRows = arpConflictHTML();
+    h += notable.length || arpRows ? arpRows + notable.map((x) => convRow(x.c)).join('') : '<p class="note">Nothing periodic, unresolved or upload-heavy in this view.</p>';
+    h += '<h3>Top conversations by ' + esc({ bytes: 'bytes', sent: 'bytes sent', recv: 'bytes received', packets: 'packets', sessions: 'sessions' }[S.metric]) + '</h3>';
+    h += v.convs.slice(0, 15).map((c) => convRow(c)).join('');
+    h += '<p class="note" style="margin-top:16px">Hover a band to trace it, click for details. Drag across the timeline to replay a slice of time. <a href="#" data-act="help">Filter syntax</a></p>';
+    h += '<p class="note credit">flowloom by <a href="https://github.com/alistair-lamb/flowloom" target="_blank" rel="noopener">alistair-lamb</a> · MIT License · runs entirely in this browser</p>';
+    return h;
+  }
+
+  function arpConflictHTML() {
+    const a = D.arp;
+    if (!a || !a.conflicts.length) return '';
+    return a.conflicts.slice(0, 5).map((c) => '<div class="row" style="cursor:default"><span class="sw" style="background:var(--warn)"></span><div class="m">' +
+      '<div>ARP: ' + esc(c.ip) + ' claimed by ' + c.macs.length + ' MACs</div>' +
+      c.macs.map((m) => '<div class="mono">' + esc(m.mac) + ' · ' + fmtInt(m.n) + (m.n === 1 ? ' frame' : ' frames') + ' · from ' + fmtClock(new Date(m.first * 1000)) + '</div>').join('') +
+      '<div><span class="tag w">possible ARP spoofing</span></div></div></div>').join('');
+  }
+  function l2TipHTML() {
+    const m = D.meta, a = D.arp;
+    const rows = Object.entries(m.l2 || {}).map(([k, v]) => '<div class="r"><span>' + esc(k) + '</span><b>' + fmtInt(v) + '</b></div>').join('');
+    const arpLine = a && (a.requests || a.replies) ? '<div class="r" style="margin-top:6px"><span>ARP requests / replies</span><b>' + fmtInt(a.requests) + ' / ' + fmtInt(a.replies) + '</b></div>' +
+      '<div class="r"><span>Gratuitous ARP</span><b>' + fmtInt(a.gratuitous) + '</b></div>' +
+      '<div class="r"><span>IPs with more than one MAC</span><b>' + fmtInt(a.conflicts.length) + '</b></div>' : '';
+    return '<div class="t">Frames that aren\'t IPv4 / IPv6</div>' + rows + arpLine;
+  }
+
+  function pathHTML(p) {
+    if (!p) return null;
+    if (p.convs.length === 1) return convHTML(p.convs[0], true);
+    const bc = d3.sum(p.convs, (c) => c.bc), bs = d3.sum(p.convs, (c) => c.bs);
+    return '<button class="back" data-act="overview">← Overview</button>' +
+      '<h2 class="mono" style="font-size:14px">' + esc(pathTitle(p)) + '</h2>' +
+      '<div class="kicker">' + p.convs.length + ' conversations grouped into this band</div>' +
+      '<div class="grid"><div class="stat"><div>Sent</div><b>' + fmtBytes(bc) + '</b></div><div class="stat"><div>Received</div><b>' + fmtBytes(bs) + '</b></div></div>' +
+      '<h3>Conversations</h3>' + p.convs.slice(0, 200).map((c) => convRow(c)).join('');
+  }
+
+  function nodeHTML(nd) {
+    if (!nd) return null;
+    const convs = nd.paths.flatMap((pk) => VIEW.graph.paths.get(pk).convs).sort((a, b) => b.v - a.v);
+    const bc = d3.sum(convs, (c) => c.bc), bs = d3.sum(convs, (c) => c.bs);
+    const field = { s: 'src', v: 'svc', d: 'dst' }[nd.col];
+    const title = nd.col === 'd' && D.names[nd.key] ? D.names[nd.key][0] : nd.key;
+    const kind = { s: 'Source host', v: 'Service', d: 'Destination' }[nd.col];
+    let h = '<button class="back" data-act="overview">← Overview</button><h2 class="mono">' + esc(title) + '</h2><div class="kicker">' + kind + '</div>';
+    h += '<dl class="kv">';
+    if (nd.col !== 'v') {
+      h += '<dt>Address</dt><dd class="mono">' + esc(nd.key) + '</dd>';
+      if (D.names[nd.key]) h += '<dt>Names</dt><dd>' + D.names[nd.key].map(esc).join('<br>') + '</dd>';
+      if (isPrivate(nd.key) && D.macs[nd.key]) h += '<dt>MAC</dt><dd class="mono">' + esc(D.macs[nd.key]) + '</dd>';
+      h += '<dt>Scope</dt><dd>' + (isMulticast(nd.key) ? 'multicast / broadcast' : isPrivate(nd.key) ? 'private' : 'public') + '</dd>';
+    } else {
+      const p = parseInt(nd.key, 10);
+      h += '<dt>Service</dt><dd>' + esc(nd.key === '443/udp' ? 'quic' : SERVICES[p] || 'unknown') + '</dd>';
+    }
+    h += '</dl>';
+    h += '<div class="grid" style="margin-top:12px"><div class="stat"><div>Sent</div><b>' + fmtBytes(bc) + '</b></div><div class="stat"><div>Received</div><b>' + fmtBytes(bs) + '</b></div></div>';
+    h += '<div class="acts"><button data-act="include" data-f="' + field + '" data-v="' + esc(nd.key) + '">Show only this</button><button data-act="exclude" data-f="' + field + '" data-v="' + esc(nd.key) + '">Hide this</button></div>';
+    h += '<h3>Conversations (' + convs.length + ')</h3>' + convs.slice(0, 200).map((c) => convRow(c)).join('');
+    return h;
+  }
+
+  function convHTML(c, fromPath) {
+    if (!c) return null;
+    const fl = c.flows.map((i) => D.flows[i]).sort((a, b) => a.first - b.first);
+    const per = periodicity(c);
+    const snis = Array.from(new Set(fl.map((f) => f.sni).filter(Boolean)));
+    const alpn = Array.from(new Set(fl.map((f) => f.alpn).filter(Boolean)));
+    const http = fl.flatMap((f) => f.http || []);
+    const dns = fl.flatMap((f) => f.dns || []);
+    const names = D.names[c.s] || [];
+    let h = '<button class="back" data-act="overview">← Overview</button>';
+    h += '<h2 class="mono" style="font-size:14px">' + esc(c.c) + ' → ' + esc(c.s) + ' : ' + esc(c.svc) + '</h2>';
+    h += '<div class="kicker">' + esc(names[0] || (isMulticast(c.s) ? 'multicast / broadcast' : 'no hostname seen')) + (c.sname ? ' · ' + esc(c.sname) : '') + '</div>';
+    h += '<div>' + tagHTML(tagsFor(c)) + '</div>';
+    h += '<div class="grid" style="margin-top:10px">' +
+      '<div class="stat"><div>Sent ↑</div><b>' + fmtBytes(c.bc) + '</b></div>' +
+      '<div class="stat"><div>Received ↓</div><b>' + fmtBytes(c.bs) + '</b></div>' +
+      '<div class="stat"><div>Packets ↑ / ↓</div><b>' + fmtInt(c.pc) + ' / ' + fmtInt(c.ps) + '</b></div>' +
+      '<div class="stat"><div>Sessions</div><b>' + fmtInt(c.n) + '</b></div></div>';
+    if (per) {
+      const span = (D.t1 - D.t0) || 1;
+      const maxB = d3.max(fl, (f) => f.bc + f.bs);
+      h += '<h3>Beaconing</h3><p style="margin:0">A new session every <b>~' + fmtDur(per.med) + '</b>: ' + per.within + ' of ' + per.of + ' gaps within ±10% of the median' +
+        (isFinite(per.jitter) ? ', jitter ' + (per.jitter * 100).toFixed(1) + '%' : '') + '.</p>';
+      h += '<div class="strip">' + fl.map((f) => '<i class="' + ((f.bc + f.bs) > maxB * 0.5 && maxB > 20 * d3.median(fl, (x) => x.bc + x.bs) ? 'big' : '') + '" style="left:' + ((f.first - D.t0) / span * 100).toFixed(2) + '%" title="' + esc(fmtClock(new Date(f.first * 1000)) + ' · ' + fmtBytes(f.bc + f.bs)) + '"></i>').join('') + '</div>';
+    }
+    h += '<h3>Endpoints</h3><dl class="kv">' +
+      '<dt>Source</dt><dd class="mono">' + esc(c.c) + (D.names[c.c] ? ' (' + esc(D.names[c.c][0]) + ')' : '') + '</dd>' +
+      (isPrivate(c.c) && D.macs[c.c] ? '<dt>Source MAC</dt><dd class="mono">' + esc(D.macs[c.c]) + '</dd>' : '') +
+      '<dt>Destination</dt><dd class="mono">' + esc(c.s) + '</dd>' +
+      (names.length ? '<dt>DNS / names</dt><dd>' + names.map(esc).join('<br>') + '</dd>' : '') +
+      (snis.length ? '<dt>TLS SNI</dt><dd>' + snis.map(esc).join('<br>') + '</dd>' : '') +
+      (alpn.length ? '<dt>ALPN</dt><dd>' + alpn.map(esc).join(', ') + '</dd>' : '') +
+      '<dt>Protocol</dt><dd>' + esc(c.pn) + (c.sp ? ' port ' + c.sp : '') + '</dd>' +
+      '<dt>First seen</dt><dd>' + fmtStamp(new Date(c.first * 1000)) + '</dd>' +
+      '<dt>Last seen</dt><dd>' + fmtStamp(new Date(c.last * 1000)) + '</dd>' +
+      '<dt>Span</dt><dd>' + fmtDur(c.last - c.first) + '</dd></dl>';
+    if (http.length) {
+      h += '<h3>HTTP requests</h3><div class="scroll"><table><tr><th>Time</th><th>Method</th><th>Host + path</th></tr>' +
+        http.slice(0, 50).map((r) => '<tr><td>' + fmtClock(new Date(r.t * 1000)) + '</td><td>' + esc(r.method) + '</td><td class="wrap">' + esc((r.host || '') + r.uri) + '</td></tr>').join('') + '</table></div>';
+      const uas = Array.from(new Set(http.map((r) => r.ua).filter(Boolean)));
+      if (uas.length) h += '<p class="note">User agent: ' + uas.map(esc).join('<br>') + '</p>';
+    }
+    if (dns.length) {
+      h += '<h3>DNS queries (' + dns.length + ')</h3><div class="scroll"><table><tr><th>Time</th><th>Query</th><th>Answer</th></tr>' +
+        dns.slice(0, 80).map((q) => '<tr><td>' + fmtClock(new Date(q.t * 1000)) + '</td><td class="wrap">' + esc(q.qname) + ' <span class="note">' + esc(q.qtype) + '</span></td><td class="wrap">' +
+          (q.rcode === 3 ? 'NXDOMAIN' : q.answers.length ? q.answers.map(esc).join('<br>') : q.done ? '—' : 'no reply') + '</td></tr>').join('') + '</table></div>';
+    }
+    h += '<h3>Sessions (' + fl.length + ')</h3><div class="scroll"><table><tr><th>Start</th><th>Src port</th><th>Duration</th><th>↑</th><th>↓</th><th>State</th></tr>' +
+      fl.slice(0, 300).map((f) => '<tr><td>' + fmtClock(new Date(f.first * 1000)) + '</td><td>' + (f.cp || '—') + '</td><td>' + fmtDur(f.last - f.first) + '</td><td>' + fmtBytes(f.bc) + '</td><td>' + fmtBytes(f.bs) + '</td><td>' +
+        (f.proto === 6 ? (f.rst ? 'reset' : f.fin ? 'closed' : f.synack ? 'open' : f.syn ? 'no reply' : 'mid-stream') : f.pn) + '</td></tr>').join('') +
+      '</table></div>' + (fl.length > 300 ? '<p class="note">First 300 of ' + fl.length + ' sessions.</p>' : '');
+    h += '<div class="acts"><button data-act="include-conv" data-k="' + esc(c.key) + '">Show only this</button><button data-act="exclude-conv" data-k="' + esc(c.key) + '">Hide this</button><button data-act="copy-conv" data-k="' + esc(c.key) + '">Copy as JSON</button></div>';
+    return h;
+  }
+
+  function helpHTML() {
+    return '<button class="back" data-act="overview">← Overview</button><h2>Filter syntax</h2><div class="help">' +
+      '<p>Type <code>field:value</code> pairs. Different fields must all match; repeating a field means either value. Put <code>!</code> in front to exclude.</p>' +
+      '<p><code>src:192.168.1.42</code> <code>src:192.168.1.0/24</code> <code>dst:*.github.com</code></p>' +
+      '<p><code>dport:443</code> <code>dport:8000-9000</code> <code>port:53,853</code> <code>svc:443/udp</code> <code>svc:https</code></p>' +
+      '<p><code>host:*google*</code> <code>sni:api.github.com</code> <code>method:POST</code> <code>uri:*firmware*</code></p>' +
+      '<p><code>proto:udp</code> <code>!proto:icmp</code> <code>!dst:239.255.255.250</code></p>' +
+      '<p>Size tests work on whole conversations: <code>bytes&gt;1M</code> <code>sent&gt;500k</code> <code>sessions&gt;=10</code></p>' +
+      '<p>A bare word searches addresses, names, SNI, HTTP hosts and paths.</p>' +
+      '<h3>Try on the demo</h3>' +
+      ['dport:8443', 'sent>1M', 'proto:udp !dport:443', 'host:*google*', 'method:GET'].map((q) => '<p><a href="#" data-act="try" data-q="' + esc(q) + '"><code>' + esc(q) + '</code></a></p>').join('') +
+      '<h3>Clicks</h3><p>Hover a band or node to trace it. Click for details. Click an <b>Other</b> node to expand that column. Drag on the timeline to choose a time window, double-click it to clear, ▶ to replay.</p></div>';
+  }
+
+  detail.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-act],[data-conv]');
+    if (!a) return;
+    e.preventDefault();
+    if (a.dataset.conv) { select({ type: 'conv', key: a.dataset.conv }); return; }
+    const act = a.dataset.act;
+    if (act === 'overview') { S.sel = null; applyFocus(); refreshDetail(); }
+    else if (act === 'help') select({ type: 'help' });
+    else if (act === 'try') setQuery(a.dataset.q);
+    else if (act === 'include' || act === 'exclude') addToken((act === 'exclude' ? '!' : '') + a.dataset.f + ':' + a.dataset.v);
+    else if (act === 'include-conv' || act === 'exclude-conv') {
+      const c = VIEW.convMap.get(a.dataset.k);
+      if (!c) return;
+      const bits = ['src:' + c.c, 'dst:' + c.s, 'svc:' + c.svc];
+      if (act === 'include-conv') addToken(bits.join(' '));
+      else toast('Hiding one conversation needs three fields; add !dst:' + c.s + ' or !svc:' + c.svc + ' instead.', 5000);
+    } else if (act === 'copy-conv') {
+      const c = VIEW.convMap.get(a.dataset.k);
+      copyText(JSON.stringify(convJSON(c), null, 2), 'Conversation copied as JSON');
+    }
+  });
+
+  const subEl = $('#sub');
+  subEl.addEventListener('mouseover', (e) => { if (e.target.closest('[data-tip=l2]') && D) { tip.innerHTML = l2TipHTML(); tip.classList.add('on'); placeTip(e); } });
+  subEl.addEventListener('mousemove', (e) => { if (e.target.closest('[data-tip=l2]')) placeTip(e); });
+  subEl.addEventListener('mouseout', (e) => { if (e.target.closest('[data-tip=l2]')) hideTip(); });
+  subEl.addEventListener('focusin', (e) => { const el = e.target.closest('[data-tip=l2]'); if (el && D) { const r = el.getBoundingClientRect(); tip.innerHTML = l2TipHTML(); tip.classList.add('on'); placeTip({ clientX: r.left, clientY: r.bottom, target: el }); } });
+  subEl.addEventListener('focusout', hideTip);
+  subEl.addEventListener('click', (e) => {
+    if (e.target.closest('#bcast')) { S.hideGroup = !S.hideGroup; S.extra = { s: 0, v: 0, d: 0 }; render({ timeline: true }); }
+  });
+
+  // ------------------------------------------------------------ query bar + autocomplete
+  const qEl = $('#q');
+  const ac = $('#ac');
+  let acItems = [], acIdx = -1, qTimer = null;
+  function setQuery(q) { qEl.value = q; S.query = q; S.extra = { s: 0, v: 0, d: 0 }; render({ timeline: true }); }
+  function addToken(tok) {
+    const cur = qEl.value.trim();
+    setQuery(cur ? cur + ' ' + tok : tok);
+  }
+  function tokenAtCaret() {
+    const pos = qEl.selectionStart;
+    const v = qEl.value;
+    let a = pos;
+    while (a > 0 && !/\s/.test(v[a - 1])) a--;
+    let z = pos;
+    while (z < v.length && !/\s/.test(v[z])) z++;
+    return { a, z, tok: v.slice(a, pos) };
+  }
+  function updateAC() {
+    if (!D) return;
+    const { tok } = tokenAtCaret();
+    const neg = tok[0] === '!' ? '!' : '';
+    const t = tok.slice(neg.length);
+    acItems = [];
+    const kv = t.match(/^([a-z]+):(.*)$/i);
+    if (kv) {
+      const field = ALIAS[kv[1].toLowerCase()] || kv[1].toLowerCase();
+      const list = D.sugg[field] || [];
+      const lv = kv[2].toLowerCase();
+      acItems = list.filter((s) => s.v.toLowerCase().includes(lv) && s.v.toLowerCase() !== lv).slice(0, 8).map((s) => ({ ins: neg + field + ':' + s.v, l: s.v, d: s.d }));
+    } else if (t.length >= 1 && /^[a-z]+$/i.test(t)) {
+      acItems = FIELDS.filter(([f]) => f.startsWith(t.toLowerCase())).slice(0, 8).map(([f, d]) => ({ ins: neg + f + (f.endsWith('>') ? '' : ':'), l: f + (f.endsWith('>') ? '' : ':'), d, partial: true }));
+    }
+    acIdx = acItems.length ? 0 : -1;
+    ac.innerHTML = acItems.map((it, i) => '<div role="option" data-i="' + i + '" class="' + (i === acIdx ? 'on' : '') + '">' + esc(it.l) + '<span>' + esc(it.d) + '</span></div>').join('');
+    ac.classList.toggle('on', acItems.length > 0);
+  }
+  function acceptAC(i) {
+    const it = acItems[i];
+    if (!it) return;
+    const { a, z } = tokenAtCaret();
+    const v = qEl.value;
+    const add = it.partial ? '' : ' ';
+    qEl.value = v.slice(0, a) + it.ins + add + v.slice(z).replace(/^\s+/, '');
+    const caret = a + it.ins.length + add.length;
+    qEl.setSelectionRange(caret, caret);
+    qEl.focus();
+    if (it.partial) updateAC(); else { ac.classList.remove('on'); applyQuerySoon(0); }
+  }
+  function applyQuerySoon(ms) {
+    clearTimeout(qTimer);
+    qTimer = setTimeout(() => { if (qEl.value !== S.query) { S.query = qEl.value; S.extra = { s: 0, v: 0, d: 0 }; render({ timeline: true }); } }, ms == null ? 350 : ms);
+  }
+  qEl.addEventListener('input', () => { updateAC(); applyQuerySoon(); });
+  qEl.addEventListener('click', updateAC);
+  qEl.addEventListener('keydown', (e) => {
+    if (ac.classList.contains('on') && acItems.length) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        acIdx = (acIdx + (e.key === 'ArrowDown' ? 1 : -1) + acItems.length) % acItems.length;
+        Array.from(ac.children).forEach((el, i) => el.classList.toggle('on', i === acIdx));
+        return;
+      }
+      if (e.key === 'Tab' || (e.key === 'Enter' && acIdx >= 0 && acItems[acIdx].partial)) { e.preventDefault(); acceptAC(acIdx); return; }
+      if (e.key === 'Escape') { ac.classList.remove('on'); return; }
+    }
+    if (e.key === 'Enter') { ac.classList.remove('on'); applyQuerySoon(0); }
+  });
+  qEl.addEventListener('blur', () => setTimeout(() => ac.classList.remove('on'), 150));
+  ac.addEventListener('mousedown', (e) => { const d = e.target.closest('[data-i]'); if (d) { e.preventDefault(); acceptAC(+d.dataset.i); } });
+  $('#qclear').addEventListener('click', () => setQuery(''));
+  $('#qhelp').addEventListener('click', () => select({ type: 'help' }));
+
+  // segmented controls
+  for (const [id, key] of [['#metric', 'metric'], ['#scale', 'scale'], ['#colorby', 'colorBy']]) {
+    $(id).addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      S[key] = b.dataset.v;
+      $(id).querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      render({ timeline: key === 'scale' });
+    });
+  }
+
+  // ------------------------------------------------------------ timeline
+  const tl = { svg: d3.select('#tl'), m: { l: 52, r: 16, t: 10, b: 22 } };
+  tl.gArea = tl.svg.append('g');
+  tl.gAx = tl.svg.append('g').attr('class', 'ax');
+  tl.gLg = tl.svg.append('g');
+  tl.brush = d3.brushX().on('brush end', onBrush);
+  tl.brushG = tl.svg.append('g').attr('class', 'brush');
+
+  function drawTimeline(view) {
+    if (!D) return;
+    const el = $('#tl');
+    const W = el.clientWidth, H = el.clientHeight;
+    const { l, r, t, b } = tl.m;
+    const iw = Math.max(50, W - l - r), ih = H - t - b;
+    const bins = Math.max(60, Math.min(400, Math.floor(iw / 3)));
+    const span = Math.max(1e-6, D.t1 - D.t0);
+    const up = new Float64Array(bins), dn = new Float64Array(bins);
+    const { flow, ts, len, dir } = D.pk;
+    const mask = view.mask;
+    for (let i = 0; i < D.n; i++) {
+      if (!mask[flow[i]]) continue;
+      const k = Math.min(bins - 1, Math.floor((ts[i] - D.t0) / span * bins));
+      if (dir[i]) dn[k] += len[i]; else up[k] += len[i];
+    }
+    const x = d3.scaleTime().domain([new Date(D.t0 * 1000), new Date(D.t1 * 1000)]).range([l, l + iw]);
+    tl.x = x;
+    const max = Math.max(1, d3.max(up), d3.max(dn));
+    const y = (S.scale === 'log' ? d3.scaleSymlog().constant(1000) : S.scale === 'sqrt' ? d3.scaleSqrt() : d3.scaleLinear()).domain([0, max]).range([0, ih / 2 - 2]);
+    const mid = t + ih / 2;
+    const bx = (k) => l + (k / bins) * iw;
+    const area = (arr, sign) => {
+      let d = 'M' + l + ',' + mid;
+      for (let k = 0; k < bins; k++) { const yy = mid + sign * y(arr[k]); d += 'L' + bx(k) + ',' + yy + 'L' + bx(k + 1) + ',' + yy; }
+      return d + 'L' + (l + iw) + ',' + mid + 'Z';
+    };
+    tl.gArea.selectAll('*').remove();
+    tl.gArea.append('path').attr('class', 'up').attr('d', area(up, -1));
+    tl.gArea.append('path').attr('class', 'dn').attr('d', area(dn, 1));
+    tl.gArea.append('line').attr('class', 'mid').attr('x1', l).attr('x2', l + iw).attr('y1', mid).attr('y2', mid);
+    tl.gAx.attr('transform', 'translate(0,' + (H - b) + ')').call(d3.axisBottom(x).ticks(Math.max(2, Math.floor(iw / 110))).tickSizeOuter(0)
+      .tickFormat(d3.timeFormat(span < 240 ? '%H:%M:%S' : span < 86400 ? '%H:%M' : '%m-%d %H:%M')));
+    tl.gLg.selectAll('*').remove();
+    tl.gLg.append('text').attr('class', 'lg').attr('x', l - 8).attr('y', t + 10).attr('text-anchor', 'end').text('↑ sent');
+    tl.gLg.append('text').attr('class', 'lg').attr('x', l - 8).attr('y', t + ih - 2).attr('text-anchor', 'end').text('↓ recv');
+    tl.brush.extent([[l, t], [l + iw, t + ih]]);
+    tl.brushG.call(tl.brush);
+    tl.ignore = true;
+    tl.brushG.call(tl.brush.move, S.win ? [x(new Date(S.win[0] * 1000)), x(new Date(S.win[1] * 1000))] : null);
+    tl.ignore = false;
+    updateWinLabel();
+  }
+
+  let brushRaf = 0;
+  function onBrush(e) {
+    if (tl.ignore || !D) return;
+    const sel = e.selection;
+    const win = sel ? [tl.x.invert(sel[0]).getTime() / 1000, tl.x.invert(sel[1]).getTime() / 1000] : null;
+    if (win && win[1] - win[0] < 1e-3) return;
+    S.win = win;
+    if (e.sourceEvent && S.playing) stopPlay();
+    updateWinLabel();
+    cancelAnimationFrame(brushRaf);
+    const anim = S.playing ? 160 : e.type === 'end' ? 380 : 140;
+    brushRaf = requestAnimationFrame(() => render({ anim }));
+  }
+  function updateWinLabel() {
+    const w = S.win;
+    $('#winlbl').innerHTML = w ? '<b>' + fmtClock(new Date(w[0] * 1000)) + '</b> → <b>' + fmtClock(new Date(w[1] * 1000)) + '</b><br>' + fmtDur(w[1] - w[0]) + ' window' : 'Whole capture<br>drag the timeline to slice';
+  }
+  $('#tl').addEventListener('dblclick', () => { tl.brushG.call(tl.brush.move, null); });
+
+  // play: slide a window across the capture
+  let playRaf = 0, playLast = 0;
+  function stopPlay() {
+    S.playing = false;
+    svg.classed('playing', false);
+    cancelAnimationFrame(playRaf);
+    $('#play').textContent = '▶';
+    $('#play').setAttribute('aria-label', 'Play');
+  }
+  function startPlay() {
+    if (!D) return;
+    const span = D.t1 - D.t0;
+    let w = S.win ? S.win[1] - S.win[0] : span * 0.1;
+    if (w > span * 0.6) w = span * 0.1;
+    let a = S.win && S.win[1] < D.t1 - 1e-6 ? S.win[0] : D.t0;
+    S.playing = true;
+    svg.classed('playing', true);
+    $('#play').textContent = '❚❚';
+    $('#play').setAttribute('aria-label', 'Pause');
+    playLast = 0;
+    const sweep = 16000;  // ms for one pass
+    const step = (now) => {
+      if (!S.playing) return;
+      if (!playLast) playLast = now;
+      if (now - playLast >= 170) {
+        a += (span - w) * ((now - playLast) / sweep);
+        playLast = now;
+        if (a + w >= D.t1) { a = D.t1 - w; moveBrush(a, w); stopPlay(); return; }
+        moveBrush(a, w);
+      }
+      playRaf = requestAnimationFrame(step);
+    };
+    moveBrush(a, w);
+    playRaf = requestAnimationFrame(step);
+  }
+  function moveBrush(a, w) {
+    tl.brushG.call(tl.brush.move, [tl.x(new Date(a * 1000)), tl.x(new Date((a + w) * 1000))]);
+  }
+  $('#play').addEventListener('click', () => (S.playing ? stopPlay() : startPlay()));
+
+  // ------------------------------------------------------------ export
+  function convJSON(c) {
+    const fl = c.flows.map((i) => D.flows[i]);
+    return {
+      source: c.c, destination: c.s, destination_names: D.names[c.s] || [], service: c.svc, protocol: c.pn, port: c.sp,
+      sessions: c.n, bytes_sent: c.bc, bytes_received: c.bs, packets_sent: c.pc, packets_received: c.ps,
+      first_seen: new Date(c.first * 1000).toISOString(), last_seen: new Date(c.last * 1000).toISOString(),
+      tls_sni: Array.from(new Set(fl.map((f) => f.sni).filter(Boolean))),
+      http: fl.flatMap((f) => (f.http || []).map((h) => ({ method: h.method, host: h.host, uri: h.uri }))),
+      periodic_interval_s: periodicity(c) ? +periodicity(c).med.toFixed(2) : null,
+      flags: tagsFor(c).map((t) => t[1]),
+    };
+  }
+  function viewJSON() {
+    const g = VIEW.graph;
+    return {
+      tool: 'flowloom', version: 1, capture: { name: D.name, format: D.meta.format, packets: D.meta.packets, start: new Date(D.t0 * 1000).toISOString(), end: new Date(D.t1 * 1000).toISOString() },
+      view: { query: S.query, metric: S.metric, scale: S.scale, window: S.win ? S.win.map((x) => new Date(x * 1000).toISOString()) : null },
+      sankey: {
+        nodes: g.nodes.map((n) => ({ id: n.id, column: { s: 'source', v: 'service', d: 'destination' }[n.col], label: n.other ? 'Other' : n.key, value: n.raw })),
+        links: g.links.map((l) => ({ source: l.source.id, target: l.target.id, value: l.path.v })),
+      },
+      conversations: VIEW.convs.map(convJSON),
+    };
+  }
+  async function copyText(txt, okMsg) {
+    try { await navigator.clipboard.writeText(txt); toast(okMsg); } catch (e) { toast('Copy was blocked by the browser'); }
+  }
+  function download(name, type, data) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([data], { type }));
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+  function svgString() {
+    const src = $('#sk');
+    const clone = src.cloneNode(true);
+    const a = src.querySelectorAll('*'), b = clone.querySelectorAll('*');
+    for (let i = 0; i < a.length; i++) {
+      const cs = getComputedStyle(a[i]);
+      const st = ['fill', 'stroke', 'stroke-width', 'stroke-opacity', 'fill-opacity', 'opacity', 'font-family', 'font-size', 'paint-order', 'stroke-linejoin'];
+      b[i].setAttribute('style', st.map((p) => p + ':' + cs.getPropertyValue(p)).join(';'));
+    }
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    bg.setAttribute('width', '100%'); bg.setAttribute('height', '100%'); bg.setAttribute('fill', getComputedStyle(document.body).backgroundColor);
+    clone.insertBefore(bg, clone.firstChild);
+    return new XMLSerializer().serializeToString(clone);
+  }
+  const pop = $('#exportPop');
+  pop.innerHTML = (IN_FRAME ? '' : '<button data-x="json">Download view as JSON</button><button data-x="svg">Download diagram as SVG</button>') +
+    '<button data-x="copy">Copy view as JSON</button><button data-x="copysvg">Copy diagram as SVG</button>';
+  $('#exportBtn').addEventListener('click', (e) => { e.stopPropagation(); pop.classList.toggle('on'); });
+  document.addEventListener('click', () => pop.classList.remove('on'));
+  pop.addEventListener('click', (e) => {
+    const x = e.target.dataset.x;
+    if (!x || !D) return;
+    const base = D.name.replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_');
+    if (x === 'json') download(base + '.flowloom.json', 'application/json', JSON.stringify(viewJSON(), null, 2));
+    if (x === 'svg') download(base + '.svg', 'image/svg+xml', svgString());
+    if (x === 'copy') copyText(JSON.stringify(viewJSON(), null, 2), 'View copied as JSON');
+    if (x === 'copysvg') copyText(svgString(), 'Diagram copied as SVG');
+  });
+
+  // ------------------------------------------------------------ files
+  async function openFile(file) {
+    if (!file) return;
+    if (file.size > 1.5e9) toast('That is a big capture; parsing may run out of browser memory.', 5000);
+    showBusy('Reading ' + file.name, fmtBytes(file.size), 0);
+    const buf = await file.arrayBuffer();
+    loadBuffer(buf, file.name);
+  }
+  $('#open').addEventListener('click', () => $('#file').click());
+  $('#file').addEventListener('change', (e) => { openFile(e.target.files[0]); e.target.value = ''; });
+  const dropOv = $('#dropOv');
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) { dragDepth++; dropOv.classList.add('on'); } });
+  window.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) dropOv.classList.remove('on'); });
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', (e) => { e.preventDefault(); dragDepth = 0; dropOv.classList.remove('on'); openFile(e.dataTransfer.files[0]); });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.target === qEl) return;
+    if (e.key === '/') { e.preventDefault(); qEl.focus(); }
+    if (e.key === 'Escape') { S.sel = null; applyFocus(); refreshDetail(); detail.classList.remove('open'); }
+    if (e.key === ' ' && e.target === document.body) { e.preventDefault(); S.playing ? stopPlay() : startPlay(); }
+  });
+  chartEl.addEventListener('click', () => { if (S.sel) { S.sel = null; applyFocus(); refreshDetail(); } });
+  detail.addEventListener('click', (e) => { if (window.innerWidth <= 860 && e.target === detail) detail.classList.toggle('open'); });
+
+  let roT = 0;
+  const ro = new ResizeObserver(() => { clearTimeout(roT); roT = setTimeout(() => render({ anim: 0, timeline: true, keepDetail: true }), 60); });
+  ro.observe(chartEl);
+
+  // ------------------------------------------------------------ theme (light by default, remembered)
+  const SUN = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>';
+  const MOON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>';
+  function setTheme(t, save) {
+    document.documentElement.dataset.theme = t;
+    $('#theme').innerHTML = t === 'dark' ? SUN : MOON;
+    $('#theme').title = t === 'dark' ? 'Switch to light' : 'Switch to dark';
+    if (save) { try { localStorage.setItem('flowloom-theme', t); } catch (e) { /* storage unavailable */ } }
+  }
+  let savedTheme = null;
+  try { savedTheme = localStorage.getItem('flowloom-theme'); } catch (e) { /* storage unavailable */ }
+  setTheme(savedTheme === 'dark' ? 'dark' : 'light', false);
+  $('#theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark', true));
+
+  // ------------------------------------------------------------ demo capture
+  async function loadDemo() {
+    const b64 = document.getElementById('demo-data').textContent.trim();
+    if (!b64 || b64.startsWith('<!--')) { showEmptyStart(); return; }
+    try {
+      const bin = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+      const stream = new Blob([bin]).stream().pipeThrough(new DecompressionStream('gzip'));
+      const buf = await new Response(stream).arrayBuffer();
+      loadBuffer(buf, 'demo.pcap (synthetic)');
+    } catch (e) { showEmptyStart(); }
+  }
+  function showEmptyStart() {
+    $('#sub').innerHTML = '<span>Open or drop a .pcap / .pcapng file to begin. Everything stays in this browser.</span>';
+    detail.innerHTML = helpHTML();
+  }
+  loadDemo();
+}

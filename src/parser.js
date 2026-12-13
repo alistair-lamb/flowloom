@@ -1,0 +1,551 @@
+/*
+ * Copyright (c) 2026 Alistair Lamb · MIT License · https://github.com/alistair-lamb/flowloom
+ *
+ * flowloom parser — pcap / pcapng -> sessions, conversations' raw material.
+ * Pure JS, no DOM. Runs in a Web Worker, on the main thread, or in Node.
+ *
+ * Output:
+ *   meta   capture summary
+ *   flows  one record per transport session (TCP connection, UDP/other exchange)
+ *   pk     per-packet columns (flow index, timestamp, wire length, direction)
+ *   names  ip -> [hostnames] learned from DNS answers, TLS SNI and HTTP Host
+ *   macs   ip -> MAC address (source MACs seen on Ethernet frames)
+ */
+(function (root) {
+  'use strict';
+
+  const SERVICE_PORTS = new Set([
+    20, 21, 22, 23, 25, 53, 67, 68, 69, 80, 81, 88, 110, 111, 119, 123, 135, 137, 138, 139,
+    143, 161, 162, 179, 389, 443, 445, 465, 500, 514, 554, 587, 636, 853, 873, 989, 990,
+    993, 995, 1194, 1433, 1521, 1723, 1883, 1900, 2049, 3268, 3306, 3389, 3478, 4500, 5000,
+    5060, 5222, 5223, 5228, 5353, 5432, 5900, 6379, 6443, 8000, 8080, 8443, 8801, 8883,
+    9000, 9092, 9200, 11211, 27017, 51820,
+  ]);
+
+  const UDP_IDLE = 120;   // seconds of silence before a UDP 5-tuple becomes a new session
+  const TCP_IDLE = 900;   // same for TCP without a clean close
+
+  // ---------- small helpers ----------
+  function ipv4(b, o) {
+    return b[o] + '.' + b[o + 1] + '.' + b[o + 2] + '.' + b[o + 3];
+  }
+
+  function ipv6(b, o) {
+    const g = [];
+    for (let i = 0; i < 8; i++) g.push((b[o + 2 * i] << 8) | b[o + 2 * i + 1]);
+    // IPv4-mapped
+    if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
+      return '::ffff:' + ipv4(b, o + 12);
+    }
+    // longest zero run for :: compression
+    let bs = -1, bl = 0;
+    for (let i = 0; i < 8;) {
+      if (g[i] !== 0) { i++; continue; }
+      let j = i;
+      while (j < 8 && g[j] === 0) j++;
+      if (j - i > bl && j - i > 1) { bs = i; bl = j - i; }
+      i = j;
+    }
+    const hex = g.map((x) => x.toString(16));
+    if (bs < 0) return hex.join(':');
+    const left = hex.slice(0, bs).join(':');
+    const right = hex.slice(bs + bl).join(':');
+    return left + '::' + right;
+  }
+
+  function mac(b, o) {
+    let s = '';
+    for (let i = 0; i < 6; i++) {
+      s += (i ? ':' : '') + (b[o + i] < 16 ? '0' : '') + b[o + i].toString(16);
+    }
+    return s;
+  }
+
+  function ascii(b, o, n) {
+    let s = '';
+    const end = Math.min(b.length, o + n);
+    for (let i = o; i < end; i++) s += String.fromCharCode(b[i]);
+    return s;
+  }
+
+  function isServicePort(p) { return p > 0 && (p < 1024 || SERVICE_PORTS.has(p)); }
+
+  // ---------- application-layer peeks ----------
+  function parseSNI(b, o, end) {
+    // TLS record: 0x16 0x03 xx len(2) | handshake type 1 (ClientHello)
+    if (end - o < 47 || b[o] !== 0x16 || b[o + 1] !== 0x03 || b[o + 5] !== 0x01) return null;
+    let p = o + 5 + 4;          // handshake header
+    p += 2 + 32;                // client_version + random
+    if (p >= end) return null;
+    p += 1 + b[p];              // session id
+    if (p + 2 > end) return null;
+    p += 2 + ((b[p] << 8) | b[p + 1]);   // cipher suites
+    if (p + 1 > end) return null;
+    p += 1 + b[p];              // compression methods
+    if (p + 2 > end) return null;
+    const extEnd = Math.min(end, p + 2 + ((b[p] << 8) | b[p + 1]));
+    p += 2;
+    const out = { sni: null, alpn: null };
+    while (p + 4 <= extEnd) {
+      const type = (b[p] << 8) | b[p + 1];
+      const len = (b[p + 2] << 8) | b[p + 3];
+      const d = p + 4;
+      if (d + len > extEnd) break;
+      if (type === 0 && len >= 5) {
+        const nlen = (b[d + 3] << 8) | b[d + 4];
+        if (b[d + 2] === 0 && d + 5 + nlen <= d + len) out.sni = ascii(b, d + 5, nlen).toLowerCase();
+      } else if (type === 16 && len >= 3) {
+        const names = [];
+        let q = d + 2;
+        while (q < d + len) {
+          const l = b[q];
+          if (!l || q + 1 + l > d + len) break;
+          names.push(ascii(b, q + 1, l));
+          q += 1 + l;
+        }
+        out.alpn = names.join(',');
+      }
+      p = d + len;
+    }
+    return out.sni || out.alpn ? out : null;
+  }
+
+  const HTTP_METHODS = ['GET ', 'POST ', 'PUT ', 'HEAD ', 'DELETE ', 'OPTIONS ', 'PATCH ', 'CONNECT '];
+  function parseHTTP(b, o, end) {
+    const c = b[o];
+    if (c < 65 || c > 90) return null;
+    const head = ascii(b, o, Math.min(end - o, 2048));
+    let method = null;
+    for (const m of HTTP_METHODS) if (head.startsWith(m)) { method = m.trim(); break; }
+    if (!method) return null;
+    const eol = head.indexOf('\r\n');
+    const line = eol > 0 ? head.slice(0, eol) : head;
+    const parts = line.split(' ');
+    if (parts.length < 2) return null;
+    const hdr = (name) => {
+      const re = new RegExp('\\r\\n' + name + ':[ \\t]*([^\\r\\n]*)', 'i');
+      const m = head.match(re);
+      return m ? m[1].trim() : null;
+    };
+    return { method, uri: parts[1].slice(0, 400), host: hdr('Host'), ua: hdr('User-Agent') };
+  }
+
+  function dnsName(b, start, msgStart, end) {
+    // returns [name, nextOffset]
+    const labels = [];
+    let p = start, next = -1, jumps = 0;
+    while (p < end) {
+      const len = b[p];
+      if (len === 0) { p++; break; }
+      if ((len & 0xc0) === 0xc0) {
+        if (p + 1 >= end) return [null, end];
+        if (next < 0) next = p + 2;
+        p = msgStart + (((len & 0x3f) << 8) | b[p + 1]);
+        if (++jumps > 20) return [null, end];
+        continue;
+      }
+      if (p + 1 + len > end) return [null, end];
+      labels.push(ascii(b, p + 1, len));
+      p += 1 + len;
+    }
+    return [labels.join('.').toLowerCase(), next >= 0 ? next : p];
+  }
+
+  const QTYPES = { 1: 'A', 2: 'NS', 5: 'CNAME', 6: 'SOA', 12: 'PTR', 15: 'MX', 16: 'TXT', 28: 'AAAA', 33: 'SRV', 64: 'SVCB', 65: 'HTTPS', 255: 'ANY' };
+
+  function parseDNS(b, o, end) {
+    if (end - o < 12) return null;
+    const flags = (b[o + 2] << 8) | b[o + 3];
+    const qd = (b[o + 4] << 8) | b[o + 5];
+    const an = (b[o + 6] << 8) | b[o + 7];
+    if (qd !== 1) return null;
+    let [qname, p] = dnsName(b, o + 12, o, end);
+    if (qname === null || p + 4 > end) return null;
+    const qtype = (b[p] << 8) | b[p + 1];
+    p += 4;
+    const res = { response: !!(flags & 0x8000), rcode: flags & 0xf, qname, qtype: QTYPES[qtype] || String(qtype), answers: [] };
+    if (!res.response) return res;
+    for (let i = 0; i < an && p < end; i++) {
+      const r = dnsName(b, p, o, end);
+      p = r[1];
+      if (p + 10 > end) break;
+      const type = (b[p] << 8) | b[p + 1];
+      const rdlen = (b[p + 8] << 8) | b[p + 9];
+      const d = p + 10;
+      if (d + rdlen > end) break;
+      if (type === 1 && rdlen === 4) res.answers.push(ipv4(b, d));
+      else if (type === 28 && rdlen === 16) res.answers.push(ipv6(b, d));
+      else if (type === 5) { const c = dnsName(b, d, o, end)[0]; if (c) res.answers.push('CNAME ' + c); }
+      p = d + rdlen;
+    }
+    return res;
+  }
+
+  // ---------- the parser ----------
+  function parse(buffer, onProgress) {
+    const b = new Uint8Array(buffer);
+    const dv = new DataView(buffer);
+    const total = b.length;
+
+    // packet columns (growable)
+    let cap = 1 << 16, n = 0;
+    let pkFlow = new Int32Array(cap), pkTs = new Float64Array(cap), pkLen = new Uint32Array(cap), pkDir = new Uint8Array(cap);
+    function grow() {
+      cap *= 2;
+      const f = new Int32Array(cap); f.set(pkFlow); pkFlow = f;
+      const t = new Float64Array(cap); t.set(pkTs); pkTs = t;
+      const l = new Uint32Array(cap); l.set(pkLen); pkLen = l;
+      const d = new Uint8Array(cap); d.set(pkDir); pkDir = d;
+    }
+
+    const flows = [];
+    const flowIndex = new Map();
+    const names = new Map();   // ip -> Map(name -> source)
+    const macs = new Map();
+    const linktypes = new Set();
+    const meta = { format: null, packets: 0, parsed: 0, unsupported: 0, nonIp: 0, truncated: 0, bytes: 0, start: Infinity, end: -Infinity, sorted: true, dnsSeen: false };
+    let lastTs = -Infinity;
+    let lastProgress = 0;
+    let frameGroup = false;   // destination MAC is broadcast/multicast
+    let frameEth = false;     // frame carried MAC addresses
+    const l2 = new Map();     // non-IP frame type -> count
+    const arp = { requests: 0, replies: 0, gratuitous: 0, probes: 0, bind: new Map() };
+    const ETHERTYPES = { 0x0806: 'ARP', 0x8035: 'RARP', 0x88cc: 'LLDP', 0x888e: 'EAPOL', 0x8899: 'Realtek', 0x893a: 'IEEE 1905', 0x88e1: 'HomePlug', 0x9000: 'Loopback', 0x8809: 'Slow protocols (LACP)', 0x88f7: 'PTP', 0x8863: 'PPPoE discovery', 0x8864: 'PPPoE' };
+    function countL2(name) { l2.set(name, (l2.get(name) || 0) + 1); }
+    function handleARP(p, end, ts, srcMac) {
+      if (p + 28 > end) return;
+      if (((b[p + 2] << 8) | b[p + 3]) !== 0x0800 || b[p + 4] !== 6 || b[p + 5] !== 4) return;
+      const op = (b[p + 6] << 8) | b[p + 7];
+      const sha = mac(b, p + 8), spa = ipv4(b, p + 14), tpa = ipv4(b, p + 24);
+      if (op === 1) arp.requests++; else if (op === 2) arp.replies++;
+      if (spa === '0.0.0.0') { arp.probes++; return; }
+      if (spa === tpa) arp.gratuitous++;
+      let m = arp.bind.get(spa);
+      if (!m) { m = new Map(); arp.bind.set(spa, m); }
+      const e = m.get(sha);
+      if (e) { e.n++; e.last = ts; if (op === 2) e.replies++; }
+      else m.set(sha, { mac: sha, n: 1, first: ts, last: ts, replies: op === 2 ? 1 : 0, frameMac: srcMac });
+    }
+
+    function learnName(ip, name, src) {
+      if (!name || !ip || name === ip || /^[\d.]+$/.test(name) || name.indexOf(':') >= 0 && /^[\da-f:.]+$/i.test(name)) return;
+      let m = names.get(ip);
+      if (!m) { m = new Map(); names.set(ip, m); }
+      if (!m.has(name)) m.set(name, src);
+    }
+
+    function getFlow(proto, src, sport, dst, dport, ts, tcpFlags) {
+      const a = src + '|' + sport, z = dst + '|' + dport;
+      const key = proto + '|' + (a < z ? a + '|' + z : z + '|' + a);
+      let idx = flowIndex.get(key);
+      if (idx !== undefined) {
+        const f = flows[idx];
+        const syn = proto === 6 && (tcpFlags & 0x12) === 0x02;
+        const idle = ts - f.last > (proto === 6 ? TCP_IDLE : UDP_IDLE);
+        const reopened = proto === 6 && syn && (f.fin || f.rst) && (f.last < ts);
+        if (!idle && !reopened) return idx;
+      }
+      // new session — decide who is the client
+      let clientIsSrc = true;
+      if (proto === 6 && (tcpFlags & 0x12) === 0x02) clientIsSrc = true;
+      else if (proto === 6 && (tcpFlags & 0x12) === 0x12) clientIsSrc = false;
+      else {
+        const ss = isServicePort(sport), ds = isServicePort(dport);
+        if (ss && !ds) clientIsSrc = false;
+        else if (ss && ds && sport < dport && sport !== dport && dport >= 1024) clientIsSrc = false;
+      }
+      const f = {
+        id: flows.length, proto,
+        c: clientIsSrc ? src : dst, cp: clientIsSrc ? sport : dport,
+        s: clientIsSrc ? dst : src, sp: clientIsSrc ? dport : sport,
+        first: ts, last: ts, pc: 0, ps: 0, bc: 0, bs: 0,
+        syn: false, fin: false, rst: false, synack: false, peek: 0,
+        sni: null, alpn: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false,
+      };
+      idx = flows.length;
+      flows.push(f);
+      flowIndex.set(key, idx);
+      return idx;
+    }
+
+    function handleIP(o, end, origLen, ts) {
+      if (o >= end) return false;
+      const ver = b[o] >> 4;
+      let proto, src, dst, l4, l4end;
+      if (ver === 4) {
+        const ihl = (b[o] & 0x0f) * 4;
+        if (ihl < 20 || o + ihl > end) return false;
+        const totLen = (b[o + 2] << 8) | b[o + 3];
+        proto = b[o + 9];
+        src = ipv4(b, o + 12);
+        dst = ipv4(b, o + 16);
+        const frag = ((b[o + 6] & 0x1f) << 8) | b[o + 7];
+        l4 = o + ihl;
+        l4end = Math.min(end, totLen ? o + totLen : end);
+        if (frag !== 0) { // non-first fragment: no transport header
+          return account(proto, src, 0, dst, 0, ts, origLen, 0, -1, -1);
+        }
+      } else if (ver === 6) {
+        if (o + 40 > end) return false;
+        const plen = (b[o + 4] << 8) | b[o + 5];
+        proto = b[o + 6];
+        src = ipv6(b, o + 8);
+        dst = ipv6(b, o + 24);
+        l4 = o + 40;
+        l4end = Math.min(end, o + 40 + plen);
+        // walk common extension headers
+        let guard = 0;
+        while ((proto === 0 || proto === 43 || proto === 60 || proto === 44) && guard++ < 8) {
+          if (l4 + 8 > end) return false;
+          const nh = b[l4];
+          if (proto === 44) {
+            const off = ((b[l4 + 2] << 8) | b[l4 + 3]) >> 3;
+            proto = nh; l4 += 8;
+            if (off !== 0) return account(proto, src, 0, dst, 0, ts, origLen, 0, -1, -1);
+          } else {
+            const len = (b[l4 + 1] + 1) * 8;
+            proto = nh; l4 += len;
+          }
+        }
+      } else return false;
+
+      if (proto === 6) {
+        if (l4 + 20 > end) return account(proto, src, 0, dst, 0, ts, origLen, 0, -1, -1);
+        const sp = (b[l4] << 8) | b[l4 + 1], dp = (b[l4 + 2] << 8) | b[l4 + 3];
+        const doff = (b[l4 + 12] >> 4) * 4;
+        const flags = b[l4 + 13];
+        return account(6, src, sp, dst, dp, ts, origLen, flags, l4 + doff, l4end);
+      }
+      if (proto === 17) {
+        if (l4 + 8 > end) return account(proto, src, 0, dst, 0, ts, origLen, 0, -1, -1);
+        const sp = (b[l4] << 8) | b[l4 + 1], dp = (b[l4 + 2] << 8) | b[l4 + 3];
+        return account(17, src, sp, dst, dp, ts, origLen, 0, l4 + 8, l4end);
+      }
+      if (proto === 1 || proto === 58) {
+        const type = l4 < end ? b[l4] : -1;
+        return account(proto, src, 0, dst, 0, ts, origLen, 0, -1, -1, type);
+      }
+      return account(proto, src, 0, dst, 0, ts, origLen, 0, -1, -1);
+    }
+
+    function account(proto, src, sport, dst, dport, ts, origLen, tcpFlags, pay, payEnd, icmpType) {
+      const idx = getFlow(proto, src, sport, dst, dport, ts, tcpFlags);
+      const f = flows[idx];
+      const c2s = f.c === src && f.cp === sport;
+      if (ts < f.first) f.first = ts;
+      if (ts > f.last) f.last = ts;
+      if (c2s) { f.pc++; f.bc += origLen; if (frameGroup) f.mcast = true; } else { f.ps++; f.bs += origLen; }
+      if (proto === 6) {
+        if ((tcpFlags & 0x12) === 0x02) f.syn = true;
+        if ((tcpFlags & 0x12) === 0x12) f.synack = true;
+        if (tcpFlags & 0x01) f.fin = true;
+        if (tcpFlags & 0x04) f.rst = true;
+      }
+      if (icmpType !== undefined && icmpType >= 0) {
+        if (!f.icmp) f.icmp = {};
+        f.icmp[icmpType] = (f.icmp[icmpType] || 0) + 1;
+      }
+      // application peeks on payload actually present in the capture
+      if (pay >= 0 && payEnd > pay) {
+        if (proto === 17 && (f.sp === 53 || f.cp === 53 || f.sp === 5353)) {
+          const d = parseDNS(b, pay, payEnd);
+          if (d) {
+            meta.dnsSeen = true;
+            if (!f.dns) f.dns = [];
+            if (d.response) {
+              for (const a of d.answers) if (a.indexOf('CNAME ') !== 0) learnName(a, d.qname, 'dns');
+              const q = f.dns.find((x) => x.qname === d.qname && !x.done);
+              if (q) { q.answers = d.answers; q.rcode = d.rcode; q.done = true; }
+              else if (f.dns.length < 500) f.dns.push({ t: ts, qname: d.qname, qtype: d.qtype, answers: d.answers, rcode: d.rcode, done: true });
+            } else if (f.dns.length < 500) {
+              f.dns.push({ t: ts, qname: d.qname, qtype: d.qtype, answers: [], rcode: -1, done: false });
+            }
+          }
+        } else if (proto === 6 && c2s && f.peek < 40) {
+          f.peek++;
+          if (!f.sni && b[pay] === 0x16) {
+            const t = parseSNI(b, pay, payEnd);
+            if (t) { f.sni = t.sni; f.alpn = t.alpn; if (t.sni) learnName(f.s, t.sni, 'sni'); }
+          } else {
+            const h = parseHTTP(b, pay, payEnd);
+            if (h) {
+              if (!f.http) f.http = [];
+              if (f.http.length < 50) f.http.push({ t: ts, method: h.method, host: h.host, uri: h.uri, ua: h.ua });
+              if (h.host) learnName(f.s, h.host.replace(/:\d+$/, '').toLowerCase(), 'http');
+            }
+          }
+        }
+      }
+      // packet columns
+      if (n === cap) grow();
+      pkFlow[n] = idx; pkTs[n] = ts; pkLen[n] = origLen; pkDir[n] = c2s ? 0 : 1;
+      n++;
+      return true;
+    }
+
+    function handleFrame(linktype, o, caplen, origLen, ts) {
+      meta.packets++;
+      meta.bytes += origLen;
+      if (ts < meta.start) meta.start = ts;
+      if (ts > meta.end) meta.end = ts;
+      if (ts < lastTs) meta.sorted = false;
+      lastTs = ts;
+      if (caplen < origLen) meta.truncated++;
+      const end = o + caplen;
+      let ok = false;
+      frameGroup = false;
+      frameEth = false;
+      switch (linktype) {
+        case 1: { // Ethernet
+          if (caplen < 14) break;
+          let type = (b[o + 12] << 8) | b[o + 13];
+          let p = o + 14;
+          frameGroup = (b[o] & 1) === 1;
+          frameEth = true;
+          while ((type === 0x8100 || type === 0x88a8 || type === 0x9100) && p + 4 <= end) {
+            type = (b[p + 2] << 8) | b[p + 3];
+            p += 4;
+          }
+          if (type !== 0x0800 && type !== 0x86dd) {
+            meta.nonIp++;
+            if (type < 0x0600) countL2('LLC / 802.3');
+            else countL2(ETHERTYPES[type] || ('EtherType 0x' + type.toString(16).padStart(4, '0')));
+            if (type === 0x0806) handleARP(p, end, ts, mac(b, o + 6));
+            return;
+          }
+          {
+            ok = handleIP(p, end, origLen, ts);
+            if (ok && type === 0x0800 && p + 16 <= end) {
+              const sip = ipv4(b, p + 12);
+              if (!macs.has(sip)) macs.set(sip, mac(b, o + 6));
+            }
+          }
+          break;
+        }
+        case 113: // Linux cooked v1
+          if (caplen >= 16) {
+            const type = (b[o + 14] << 8) | b[o + 15];
+            if (type === 0x0800 || type === 0x86dd) ok = handleIP(o + 16, end, origLen, ts);
+          }
+          break;
+        case 276: // Linux cooked v2
+          if (caplen >= 20) {
+            const type = (b[o] << 8) | b[o + 1];
+            if (type === 0x0800 || type === 0x86dd) ok = handleIP(o + 20, end, origLen, ts);
+          }
+          break;
+        case 0: case 108: { // BSD loopback / OpenBSD loop
+          if (caplen < 4) break;
+          const le = b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24);
+          const be = (b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3];
+          const fam = linktype === 108 ? be : (le < 256 ? le : be);
+          if (fam === 2 || fam === 24 || fam === 28 || fam === 30) ok = handleIP(o + 4, end, origLen, ts);
+          break;
+        }
+        case 101: case 12: case 14: case 228: case 229: // raw IP
+          ok = handleIP(o, end, origLen, ts);
+          break;
+        default:
+          break;
+      }
+      if (ok) meta.parsed++; else meta.unsupported++;
+      if (onProgress && o - lastProgress > 4e6) { lastProgress = o; onProgress(o / total, meta.packets); }
+    }
+
+    // ---- container formats ----
+    if (total < 24) throw new Error('File too small to be a capture');
+    const m0 = dv.getUint32(0, false);
+    if (m0 === 0xa1b2c3d4 || m0 === 0xd4c3b2a1 || m0 === 0xa1b23c4d || m0 === 0x4d3cb2a1) {
+      const le = m0 === 0xd4c3b2a1 || m0 === 0x4d3cb2a1;
+      const nano = m0 === 0xa1b23c4d || m0 === 0x4d3cb2a1;
+      meta.format = 'pcap' + (nano ? ' (ns)' : '');
+      const linktype = dv.getUint32(20, le) & 0x0fffffff;
+      linktypes.add(linktype);
+      let p = 24;
+      const div = nano ? 1e9 : 1e6;
+      while (p + 16 <= total) {
+        const sec = dv.getUint32(p, le), frac = dv.getUint32(p + 4, le);
+        const incl = dv.getUint32(p + 8, le), orig = dv.getUint32(p + 12, le);
+        p += 16;
+        if (incl > 262144 * 4 || p + incl > total) { meta.unsupported++; break; }
+        handleFrame(linktype, p, incl, orig || incl, sec + frac / div);
+        p += incl;
+      }
+    } else if (m0 === 0x0a0d0d0a) {
+      meta.format = 'pcapng';
+      let p = 0;
+      let le = true;
+      let ifaces = [];
+      while (p + 12 <= total) {
+        // the Section Header Block decides the byte order for its section
+        if (dv.getUint32(p, false) === 0x0a0d0d0a) {
+          const bom = dv.getUint32(p + 8, true);
+          le = bom === 0x1a2b3c4d;
+          ifaces = [];
+        }
+        const type = dv.getUint32(p, le);
+        const len = dv.getUint32(p + 4, le);
+        if (len < 12 || p + len > total) break;
+        const body = p + 8, bend = p + len - 4;
+        if (type === 1) { // IDB
+          const lt = dv.getUint16(body, le);
+          let res = 1e-6, off = 0;
+          let q = body + 8;
+          while (q + 4 <= bend) {
+            const code = dv.getUint16(q, le), olen = dv.getUint16(q + 2, le);
+            if (code === 0) break;
+            if (code === 9 && olen >= 1) {
+              const v = b[q + 4];
+              res = v & 0x80 ? Math.pow(2, -(v & 0x7f)) : Math.pow(10, -v);
+            } else if (code === 14 && olen === 8) {
+              off = Number(dv.getBigInt64(q + 4, le));
+            }
+            q += 4 + ((olen + 3) & ~3);
+          }
+          ifaces.push({ lt, res, off });
+          linktypes.add(lt);
+        } else if (type === 6 || type === 2) { // EPB / obsolete PB
+          const ifid = type === 6 ? dv.getUint32(body, le) : dv.getUint16(body, le);
+          const hi = dv.getUint32(body + 4, le), lo = dv.getUint32(body + 8, le);
+          const caplen = dv.getUint32(body + 12, le), orig = dv.getUint32(body + 16, le);
+          const ifc = ifaces[ifid] || { lt: 1, res: 1e-6, off: 0 };
+          const ts = (hi * 4294967296 + lo) * ifc.res + ifc.off;
+          const data = body + 20;
+          handleFrame(ifc.lt, data, Math.min(caplen, bend - data), orig || caplen, ts);
+        } else if (type === 3) { // SPB
+          const orig = dv.getUint32(body, le);
+          const ifc = ifaces[0] || { lt: 1 };
+          const data = body + 4;
+          handleFrame(ifc.lt, data, Math.min(orig, bend - data), orig, lastTs > -Infinity ? lastTs : 0);
+        }
+        p += len;
+      }
+    } else {
+      throw new Error('Not a pcap or pcapng file (unrecognised magic number)');
+    }
+
+    if (onProgress) onProgress(1, meta.packets);
+    meta.linktypes = Array.from(linktypes);
+    if (!isFinite(meta.start)) { meta.start = 0; meta.end = 0; }
+
+    const nameObj = {};
+    for (const [ip, m] of names) nameObj[ip] = Array.from(m.keys());
+    const macObj = {};
+    for (const [ip, m] of macs) macObj[ip] = m;
+    for (const f of flows) delete f.peek;
+    meta.l2 = Object.fromEntries(Array.from(l2).sort((x, y) => y[1] - x[1]));
+    const arpOut = { requests: arp.requests, replies: arp.replies, gratuitous: arp.gratuitous, probes: arp.probes, hosts: arp.bind.size, conflicts: [] };
+    for (const [ip, m] of arp.bind) {
+      if (m.size > 1) arpOut.conflicts.push({ ip, macs: Array.from(m.values()).sort((x, y) => x.first - y.first) });
+    }
+
+    return {
+      meta, flows, names: nameObj, macs: macObj, arp: arpOut,
+      pk: { flow: pkFlow.slice(0, n), ts: pkTs.slice(0, n), len: pkLen.slice(0, n), dir: pkDir.slice(0, n) },
+    };
+  }
+
+  const api = { parse, isServicePort };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  root.FlowloomParser = api;
+})(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);

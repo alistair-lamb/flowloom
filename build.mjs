@@ -1,0 +1,31 @@
+// Build dist/flowloom.html: one self-contained file with d3, d3-sankey, the parser,
+// the viewer and the gzipped demo capture inlined. No network needed to run it.
+//   node build.mjs            -> with the demo capture
+//   node build.mjs --no-demo  -> without it (smaller)
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
+
+const r = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
+const safe = (js) => js.replace(/<\/script/gi, '<\\/script');
+const vendor = (p) => {
+  for (const base of ['./vendor/', './node_modules/']) {
+    const f = new URL(base + p, import.meta.url);
+    if (existsSync(f)) return readFileSync(f, 'utf8');
+  }
+  throw new Error('missing ' + p + ' (run npm install)');
+};
+
+let html = r('./src/index.html');
+const withDemo = !process.argv.includes('--no-demo');
+const demo = withDemo ? gzipSync(readFileSync(new URL('./demo/demo.pcap', import.meta.url)), { level: 9 }).toString('base64') : '';
+
+html = html
+  .replace('<!--D3-->', () => '<script>' + safe(vendor('d3/dist/d3.min.js')) + '</script>')
+  .replace('<!--SANKEY-->', () => '<script>' + safe(vendor('d3-sankey/dist/d3-sankey.min.js')) + '</script>')
+  .replace('<!--PARSER-->', () => safe(r('./src/parser.js')))
+  .replace('<!--APP-->', () => safe(r('./src/app.js')))
+  .replace('<!--DEMO-->', () => demo);
+
+mkdirSync(new URL('./dist/', import.meta.url), { recursive: true });
+writeFileSync(new URL('./dist/flowloom.html', import.meta.url), html);
+console.log('dist/flowloom.html', (html.length / 1024).toFixed(0) + ' KB', withDemo ? '(with demo)' : '(no demo)');

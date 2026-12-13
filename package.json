@@ -1,0 +1,33 @@
+{
+  "name": "flowloom",
+  "version": "0.1.0",
+  "description": "Offline pcap/pcapng to animated Sankey traffic visualizer. Runs entirely in the browser.",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "build:nodemo": "node build.mjs --no-demo",
+    "test": "node test/parser.test.js",
+    "demo": "python3 tools/make_demo.py demo/demo.pcap test/demo.pcapng"
+  },
+  "devDependencies": {
+    "d3": "7.9.0",
+    "d3-sankey": "0.12.3"
+  },
+  "author": "Alistair Lamb (https://github.com/alistair-lamb)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alistair-lamb/flowloom.git"
+  },
+  "homepage": "https://github.com/alistair-lamb/flowloom",
+  "keywords": [
+    "pcap",
+    "pcapng",
+    "sankey",
+    "network",
+    "traffic-analysis",
+    "threat-hunting",
+    "d3",
+    "offline"
+  ]
+}

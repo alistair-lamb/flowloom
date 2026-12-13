@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<!-- flowloom · Copyright (c) 2026 Alistair Lamb · MIT License · https://github.com/alistair-lamb/flowloom -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>flowloom</title>
+<meta name="claude:search" content="flowloom is an offline packet-capture visualizer: drop in a pcap or pcapng file and it weaves every connection into an animated Sankey diagram of source hosts, destination services and destination hosts. Filter with a query bar, scrub a timeline to replay traffic, and click any band for connection details, DNS names, TLS SNI and beacon detection. Resembles a network flow map or Wireshark conversation view drawn as a Sankey chart.">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#f4f5f7,#0e1014);--panel:light-dark(#ffffff,#15181e);--raise:light-dark(#eef0f3,#1c2027);
+  --line:light-dark(#dfe2e7,#262b34);--ink:light-dark(#16191d,#e9ebee);--muted:light-dark(#5b6470,#949daa);--faint:light-dark(#8b939e,#5f6774);
+  --accent:light-dark(#257de0,#4a9af0);--warn:light-dark(#c4421f,#f18a59);--halo:light-dark(rgba(244,245,247,.92),rgba(14,16,20,.88));
+  --c0:light-dark(#a7adb6,#4b525d);
+  --c1:light-dark(#257de0,#338ced);--c2:light-dark(#f47230,#e76624);--c3:light-dark(#00b894,#00a888);--c4:light-dark(#f2a600,#d28e05);
+  --c5:light-dark(#ee7fac,#e24d8b);--c6:light-dark(#008a17,#0aac23);--c7:light-dark(#6a4ce2,#9887ef);--c8:light-dark(#ec4647,#eb6263);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 var(--sans);overflow:hidden;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.mono{font-family:var(--mono)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+.brand{color:inherit;text-decoration:none;display:flex;align-items:center;gap:8px;font-weight:700;font-size:18px;letter-spacing:-.01em;white-space:nowrap}
+.brand svg{width:26px;height:26px}
+.q{position:relative;flex:1 1 220px;display:flex;align-items:center;background:var(--raise);border:1px solid var(--line);border-radius:8px;height:38px}
+.q:focus-within{border-color:var(--accent)}
+.q.bad{border-color:var(--warn)}
+.q input{flex:1;border:0;background:none;height:100%;padding:0 10px;font:13.5px var(--mono);outline:none}
+.q button{border:0;background:none;width:32px;height:32px;border-radius:6px;color:var(--muted)}
+.q button:hover{background:var(--line);color:var(--ink)}
+.ac{position:absolute;top:42px;left:0;right:0;z-index:30;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 12px 32px rgba(0,0,0,.28);padding:4px;display:none;max-height:320px;overflow:auto}
+.ac.on{display:block}
+.ac div{display:flex;justify-content:space-between;gap:12px;padding:6px 8px;border-radius:5px;cursor:pointer;font:12.5px var(--mono)}
+.ac div span{color:var(--muted);font-family:var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac div.on,.ac div:hover{background:var(--raise)}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.seg{display:flex;background:var(--raise);border:1px solid var(--line);border-radius:8px;padding:2px}
+.seg button{border:0;background:none;padding:0 9px;height:32px;border-radius:6px;font-size:12.5px;color:var(--muted);white-space:nowrap}
+.seg button[aria-pressed=true]{background:var(--panel);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.18)}
+.btn{height:36px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--raise);font-size:13px;white-space:nowrap}
+.btn:hover{border-color:var(--faint)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.icon{width:36px;padding:0;display:grid;place-items:center}
+.btn.icon svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.sub .credit{margin-left:auto;color:var(--faint)}
+.sub .l2{border-bottom:1px dotted var(--faint);cursor:help}
+.chip{height:26px;padding:0 10px;border-radius:13px;border:1px solid var(--line);background:var(--raise);font-size:12px;color:var(--muted)}
+.chip:hover{border-color:var(--faint);color:var(--ink)}
+.chip[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 16%,transparent);border-color:var(--accent);color:var(--accent)}
+.sub .credit a{color:inherit}
+.menu{position:relative}
+.menu .pop{position:absolute;right:0;top:42px;z-index:30;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 12px 32px rgba(0,0,0,.28);padding:4px;display:none;min-width:200px}
+.menu .pop.on{display:block}
+.menu .pop button{display:block;width:100%;text-align:left;border:0;background:none;padding:8px 10px;border-radius:5px;font-size:13px}
+.menu .pop button:hover{background:var(--raise)}
+.sub{display:flex;flex-wrap:wrap;gap:4px 18px;align-items:center;padding:6px 16px;font-size:12.5px;color:var(--muted);border-bottom:1px solid var(--line);background:var(--panel)}
+.sub b{color:var(--ink);font-weight:600}
+.sub .err{color:var(--warn)}
+</style>
+<header>
+  <a class="brand" href="https://github.com/alistair-lamb/flowloom" target="_blank" rel="noopener" title="flowloom on GitHub" aria-label="flowloom on GitHub">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 7c10 0 14 18 26 18" fill="none" stroke="var(--c1)" stroke-width="3.2" stroke-linecap="round"/><path d="M3 16c9 0 13-9 26-9" fill="none" stroke="var(--c3)" stroke-width="3.2" stroke-linecap="round"/><path d="M3 25c10 0 13-9 26-9" fill="none" stroke="var(--c2)" stroke-width="3.2" stroke-linecap="round"/></svg>
+    flowloom
+  </a>
+  <div class="q" id="qbox">
+    <input id="q" type="text" spellcheck="false" autocomplete="off" aria-label="Traffic filter" placeholder="Filter: src:192.168.1.42  dport:443  host:*github*  !proto:udp  bytes>1M">
+    <button id="qclear" title="Clear filter" aria-label="Clear filter">✕</button>
+    <button id="qhelp" title="Filter syntax" aria-label="Filter syntax">?</button>
+    <div class="ac" id="ac" role="listbox"></div>
+  </div>
+  <div class="ctl">
+    <div class="seg" id="metric" role="group" aria-label="Band width">
+      <button data-v="bytes" aria-pressed="true" title="Total bytes, both directions">Bytes</button>
+      <button data-v="sent" aria-pressed="false" title="Bytes sent by the source">Sent</button>
+      <button data-v="recv" aria-pressed="false" title="Bytes received by the source">Received</button>
+      <button data-v="packets" aria-pressed="false">Packets</button>
+      <button data-v="sessions" aria-pressed="false" title="Number of sessions">Sessions</button>
+    </div>
+    <div class="seg" id="scale" role="group" aria-label="Width scale">
+      <button data-v="linear" aria-pressed="false" title="Linear: width proportional to traffic">Lin</button>
+      <button data-v="sqrt" aria-pressed="true" title="Square root: small flows stay visible">√</button>
+      <button data-v="log" aria-pressed="false" title="Logarithmic: everything visible">Log</button>
+    </div>
+    <div class="seg" id="colorby" role="group" aria-label="Color bands by">
+      <button data-v="src" aria-pressed="true">By source</button>
+      <button data-v="svc" aria-pressed="false">By service</button>
+    </div>
+  </div>
+  <button class="btn icon" id="theme" title="Switch light / dark" aria-label="Switch light or dark theme"></button>
+  <button class="btn primary" id="open">Open capture</button>
+  <input type="file" id="file" accept=".pcap,.pcapng,.cap,.dmp,application/vnd.tcpdump.pcap" hidden>
+  <div class="menu">
+    <button class="btn" id="exportBtn" aria-haspopup="true">Export</button>
+    <div class="pop" id="exportPop"></div>
+  </div>
+</header>
+<div class="sub" id="sub"><span>Reading…</span></div>
+
+<style>
+main{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;min-height:0}
+#chart{position:relative;min-height:0;overflow:auto}
+#cols{position:sticky;top:0;z-index:2;height:30px;background:linear-gradient(var(--bg) 70%,transparent)}
+#cols div{position:absolute;top:8px;font-size:11.5px;font-weight:600;color:var(--muted);white-space:nowrap}
+#cols div span{font-weight:400;color:var(--faint)}
+#sk{display:block}
+#sk text{font-size:11.5px;fill:var(--ink);paint-order:stroke;stroke:var(--halo);stroke-width:3px;stroke-linejoin:round;pointer-events:none}
+#sk text .ip{fill:var(--muted);font-family:var(--mono);font-size:10.5px}
+#sk text.mono{font-family:var(--mono);font-size:11px}
+#sk .lnk{fill:none;stroke-opacity:.45;transition:stroke-opacity .18s}
+#sk .nd rect{shape-rendering:crispEdges;transition:opacity .18s}
+#sk .nd{cursor:pointer}
+#sk .nd.other rect{fill:var(--c0)}
+#sk .nd .lbl{transition:opacity .12s}
+#sk.playing .nd .lbl{transition:none}
+#sk.focus .lnk{stroke-opacity:.07}
+#sk.focus .lnk.hot{stroke-opacity:.85}
+#sk.focus .nd rect{opacity:.35}
+#sk.focus .nd.hot rect{opacity:1}
+#sk.focus .nd .lbl{opacity:.35}
+#sk.focus .nd.hot .lbl{opacity:1!important}
+#sk .nd .lbl.hide{opacity:0}
+#sk.focus .nd.hot .lbl.hide{opacity:1}
+#empty{position:absolute;inset:30px 0 0;display:none;place-items:center;text-align:center;color:var(--muted);padding:24px}
+#empty.on{display:grid}
+#empty b{display:block;color:var(--ink);font-size:16px;margin-bottom:4px}
+#tip{position:fixed;z-index:40;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.3);padding:8px 10px;font-size:12.5px;max-width:360px;opacity:0;transition:opacity .12s}
+#tip.on{opacity:1}
+#tip .t{font-family:var(--mono);font-size:12px;margin-bottom:4px;word-break:break-all}
+#tip .r{display:flex;justify-content:space-between;gap:16px;color:var(--muted)}
+#tip .r b{color:var(--ink);font-weight:600}
+</style>
+<main>
+  <section id="chart" aria-label="Traffic Sankey diagram">
+    <div id="cols"></div>
+    <svg id="sk" role="img" aria-label="Sankey diagram of source hosts to services to destinations"></svg>
+    <div id="empty"><div><b>No conversations match</b>Loosen the filter or widen the time window.</div></div>
+  </section>
+
+<style>
+#detail{width:380px;border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:16px 18px 28px;font-size:13px}
+#detail h2{font-size:16px;margin:0 0 2px;line-height:1.3;word-break:break-word}
+#detail h3{font-size:12px;font-weight:600;color:var(--muted);margin:20px 0 8px}
+#detail .kicker{font-size:12px;color:var(--muted);margin-bottom:10px}
+#detail .back{border:0;background:none;color:var(--accent);padding:0;margin-bottom:10px;font-size:12.5px}
+#detail .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#detail .stat{background:var(--raise);border-radius:8px;padding:8px 10px}
+#detail .stat div{font-size:11.5px;color:var(--muted)}
+#detail .stat b{font-size:16px;font-weight:650;font-variant-numeric:tabular-nums}
+#detail .kv{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:4px 10px}
+#detail .kv dt{color:var(--muted)}
+#detail .kv dd{margin:0;word-break:break-all}
+#detail .row{display:flex;align-items:center;gap:8px;padding:7px 8px;margin:0 -8px;border-radius:6px;cursor:pointer}
+#detail .row:hover{background:var(--raise)}
+#detail .row .sw{width:4px;align-self:stretch;border-radius:2px;flex:none}
+#detail .row .m{flex:1;min-width:0}
+#detail .row .m div:first-child{font-family:var(--mono);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#detail .row .m div+div{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#detail .row .v{font-variant-numeric:tabular-nums;font-size:12px;color:var(--muted);white-space:nowrap}
+.tag{display:inline-block;font-size:11px;line-height:18px;padding:0 6px;border-radius:9px;background:var(--raise);color:var(--muted);margin:2px 4px 0 0;white-space:nowrap}
+.tag.w{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.tag.a{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
+#detail .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+#detail .acts button{height:32px;padding:0 10px;border-radius:7px;border:1px solid var(--line);background:var(--raise);font-size:12.5px}
+#detail .acts button:hover{border-color:var(--faint)}
+#detail table{width:100%;border-collapse:collapse;font-size:11.5px;font-variant-numeric:tabular-nums}
+#detail th{text-align:left;color:var(--muted);font-weight:500;padding:4px 6px 4px 0;border-bottom:1px solid var(--line)}
+#detail td{padding:4px 6px 4px 0;border-bottom:1px solid var(--line);white-space:nowrap}
+#detail td.wrap{white-space:normal;word-break:break-all}
+#detail .scroll{overflow-x:auto}
+#detail .note{font-size:12px;color:var(--muted)}
+#detail .strip{height:26px;position:relative;background:var(--raise);border-radius:6px;margin-top:6px}
+#detail .strip i{position:absolute;top:5px;bottom:5px;width:2px;border-radius:1px;background:var(--accent)}
+#detail .strip i.big{background:var(--warn);top:2px;bottom:2px;width:3px}
+#detail code{font-family:var(--mono);font-size:12px;background:var(--raise);padding:1px 5px;border-radius:4px}
+#detail .help p{margin:6px 0}
+#detail .credit{margin-top:22px;padding-top:12px;border-top:1px solid var(--line);color:var(--faint)}
+#detail .credit a{color:var(--muted)}
+#detail a{color:var(--accent)}
+@media (max-width:860px){
+  main{grid-template-columns:minmax(0,1fr)}
+  #detail{position:absolute;left:0;right:0;bottom:0;width:auto;max-height:55%;border-left:0;border-top:1px solid var(--line);box-shadow:0 -12px 30px rgba(0,0,0,.25);z-index:20;transform:translateY(calc(100% - 44px));transition:transform .25s}
+  #detail.open{transform:none}
+  #detail::before{content:"";display:block;width:40px;height:4px;border-radius:2px;background:var(--line);margin:-6px auto 12px}
+}
+</style>
+  <aside id="detail" aria-live="polite"></aside>
+</main>
+
+<style>
+footer{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:stretch;border-top:1px solid var(--line);background:var(--panel);height:118px}
+#tlside{display:flex;flex-direction:column;justify-content:center;gap:6px;padding:0 6px 0 14px;width:150px}
+#play{width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--raise);font-size:15px;display:grid;place-items:center}
+#play:hover{border-color:var(--accent)}
+#winlbl{font-size:11.5px;color:var(--muted);line-height:1.35}
+#winlbl b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+#tl{display:block;width:100%;height:100%}
+#tl .up{fill:var(--c2);fill-opacity:.75}
+#tl .dn{fill:var(--c1);fill-opacity:.75}
+#tl .mid{stroke:var(--line)}
+#tl .ax text{fill:var(--muted);font-size:10.5px}
+#tl .ax path,#tl .ax line{stroke:var(--line)}
+#tl .lg{fill:var(--muted);font-size:10.5px}
+#tl .selection{fill:var(--accent);fill-opacity:.14;stroke:var(--accent);stroke-opacity:.8}
+#tl .handle{fill:var(--accent);fill-opacity:.6}
+</style>
+<footer>
+  <div id="tlside">
+    <button id="play" title="Replay the capture through a sliding window" aria-label="Play">▶</button>
+    <div id="winlbl">Whole capture</div>
+  </div>
+  <svg id="tl" aria-label="Traffic over time. Drag to select a time window."></svg>
+</footer>
+
+<style>
+.ov{position:fixed;inset:0;z-index:60;display:none;place-items:center;background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(3px)}
+.ov.on{display:grid}
+.ov .box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:28px 32px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.35);width:min(440px,90vw)}
+.ov .box b{display:block;font-size:17px;margin-bottom:6px}
+.ov .box p{margin:0;color:var(--muted)}
+.ov.drop .box{border:2px dashed var(--accent)}
+.bar{height:6px;border-radius:3px;background:var(--raise);overflow:hidden;margin-top:16px}
+.bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .15s}
+#toast{position:fixed;left:50%;bottom:134px;transform:translateX(-50%);z-index:70;background:var(--ink);color:var(--bg);padding:9px 14px;border-radius:8px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+#toast.on{opacity:1}
+</style>
+<div class="ov drop" id="dropOv"><div class="box"><b>Drop to weave</b><p>.pcap or .pcapng — parsed right here in your browser, nothing is uploaded.</p></div></div>
+<div class="ov" id="busyOv"><div class="box"><b id="busyT">Parsing capture</b><p id="busyP">Starting…</p><div class="bar"><i id="busyBar"></i></div></div></div>
+<div id="tip" role="tooltip"></div>
+<div id="toast" role="status"></div>
+
+<!--D3-->
+<!--SANKEY-->
+<script id="flowloom-parser">
+<!--PARSER-->
+</script>
+<script id="demo-data" type="application/octet-stream"><!--DEMO--></script>
+<script>
+<!--APP-->
+</script>
+</body>
+</html>

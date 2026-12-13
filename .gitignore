@@ -1,0 +1,9 @@
+node_modules/
+.DS_Store
+
+# keep real captures (especially malware samples) out of the repo
+*.pcap
+*.pcapng
+*.cap
+!demo/demo.pcap
+!test/demo.pcapng
