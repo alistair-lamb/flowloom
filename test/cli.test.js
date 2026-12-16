@@ -22,7 +22,12 @@ try {
   assert(fs.statSync(out).size < 100e3);
 
   assert.strictEqual(run(['-', '-n', '1'], zlib.gzipSync(fs.readFileSync(demo))).stdout, run([demo, '-n', '1']).stdout, 'from standard input, gzipped');
-  for (const [args, why] of [[['nope.pcap'], /no such file/], [[demo, '-o', demo], /overwrite/], [[demo, '--bin', 'x'], /--bin/], [[__filename], /Not a pcap/], [[demo, '--what'], /what/]]) {
+  // the demo's beacon (203.0.113.66) is in documentation space, which threat lists rightly ignore, so look for its name
+  const feed = path.join(dir, 'mine.csv');
+  const name = (a.stdout.match(/ -> [\d.]+ \(([\w.-]+)\)/) || run([demo, '-n', '50']).stdout.match(/ -> [\d.]+ \(([\w.-]+)\)/))[1];
+  fs.writeFileSync(feed, 'indicator,family,first,last,source\n' + name.replace(/\./g, '[.]') + ',TestRAT,' + new Date(r.meta.start * 1000).toISOString().slice(0, 10) + ',,me\n');
+  assert.match(run([demo, '-n', '50', '--intel', feed]).stdout, new RegExp('known-bad.*\\n +name ' + name.replace(/\./g, '\\.') + ': TestRAT'));
+  for (const [args, why] of [[[demo, '-i', 'nope.csv'], /no such file: nope/], [[demo, '-i', __filename], /nothing usable/], [['nope.pcap'], /no such file/], [[demo, '-o', demo], /overwrite/], [[demo, '--bin', 'x'], /--bin/], [[__filename], /Not a pcap/], [[demo, '--what'], /what/]]) {
     const e = run(args);
     assert.strictEqual(e.status, 1); assert.match(e.stderr, why); assert(!/ at .*\.mjs/.test(e.stderr), 'no stack traces');
   }

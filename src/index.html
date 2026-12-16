@@ -103,7 +103,7 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:10px
   <button class="btn icon" id="theme" title="Switch light / dark" aria-label="Switch light or dark theme"></button>
   <button class="btn primary" id="open">Open capture</button>
   <input type="file" id="file" multiple hidden>
-  <input type="file" id="listfile" accept=".txt,.csv,.list,.lst,.conf,text/plain" hidden>
+  <input type="file" id="listfile" accept=".txt,.csv,.json,.list,.lst,.conf,text/plain" hidden>
   <div class="menu">
     <button class="btn" id="exportBtn" aria-haspopup="true">Export</button>
     <div class="pop" id="exportPop"></div>
@@ -254,8 +254,8 @@ footer{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:stretch
 <div class="ov drop" id="dropOv"><div class="box"><b>Drop to weave</b><p>A capture, Zeek logs, or a .txt list of sites to hide. It all stays in your browser.</p></div></div>
 <div class="ov" id="busyOv"><div class="box"><b id="busyT">Parsing capture</b><p id="busyP">Starting…</p><div class="bar"><i id="busyBar"></i></div></div></div>
 <div class="pop" id="listPop">
-  <button data-l="file">Choose a file…<span>One domain, IP address or range per line. It stays in this browser.</span></button>
-  <button data-l="web">Update the built-in lists<span>Downloads the newest ones from flowloom's GitHub. Your capture isn't sent anywhere.</span></button>
+  <button data-l="file">Choose a file…<span>Sites to hide: one domain, IP address or range per line. Or threat intel to look for, such as a ThreatFox export. It stays in this browser.</span></button>
+  <button data-l="web">Update the built-in lists<span>Downloads the newest ones from flowloom's GitHub. Your capture isn't sent anywhere.</span><span id="listAge"></span></button>
 </div>
 <div id="tip" role="tooltip"></div>
 <div id="toast" role="status"></div>
@@ -272,6 +272,7 @@ footer{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:stretch
 <!--OPEN-->
 </script>
 <script>
+<!--INTEL-->
 <!--TRIAGE-->
 <!--EXCLUDE-->
 <!--VIEWLINK-->
@@ -282,6 +283,7 @@ footer{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:stretch
 <script id="list-networks" type="text/plain">
 <!--NETWORKS-->
 </script>
+<script id="list-threats" type="application/octet-stream"><!--THREATS--></script>
 <script id="list-sites" type="application/octet-stream"><!--SITES--></script>
 <script id="demo-data" type="application/octet-stream"><!--DEMO--></script>
 <script>

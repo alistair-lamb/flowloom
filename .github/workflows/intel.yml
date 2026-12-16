@@ -1,0 +1,32 @@
+# Refreshes the threat intel once a day and publishes it on the "intel" branch, which only ever holds one commit.
+# If a source is down or looks wrong, the job fails and yesterday's list stays up.
+name: Threat intel
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: intel
+jobs:
+  refresh:
+    if: github.repository == 'alistair-lamb/flowloom'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Gather
+        run: |
+          git clone --quiet --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" flowloom
+          mkdir out
+          curl -fsS "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/intel/intel.json" -o old.json || echo 'no earlier list'
+          node flowloom/tools/make_intel.mjs --out out/intel.json --old old.json
+          cp flowloom/lists/intel-sources.md out/README.md
+      - name: Publish
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          git init --quiet -b intel
+          git add intel.json README.md
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit --quiet -m "Threat intel, $(date -u +%F)"
+          git push --quiet --force "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" intel

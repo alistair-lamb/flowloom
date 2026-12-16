@@ -41,6 +41,7 @@ These are real malware traffic captures published for training. They aren't incl
 | **Timeline replay** | A mirrored sent/received histogram sits under the chart. Drag across it to pick a time window and the Sankey re-flows to show only that slice. Press ▶ to replay the whole capture through a sliding window. |
 | **Query bar** | `src:192.168.1.0/24 dport:443 host:*github* !proto:udp bytes>1M`, with autocomplete from the capture's own values. |
 | **Built-in triage** | Conversations get tags for beaconing, missing DNS lookups, odd TLS and more. Each tag adds points, and "Worth a look" puts whatever stacks up the most at the top. [How the score works](#how-the-score-works). |
+| **Threat intel** | Checks certificates, addresses and names against a built-in list of known-bad ones, offline. Drop in a ThreatFox export to add your own. [Details](#threat-intel). |
 | **Hide what you know** | One click hides traffic to 10,000 popular sites. Add your own text file of domains, IP addresses and ranges to hide those too. Anything that scores high stays visible. |
 | **Layer 2 too** | Non-IP frames are counted by type (ARP, LLDP, LLC…); hover the count for the breakdown. ARP is parsed, and an IP address claimed by more than one MAC is flagged as possible ARP spoofing. |
 | **Hide the noise** | One click hides broadcast and multicast traffic, detected from the destination MAC as well as the IP range. |
@@ -63,7 +64,7 @@ Different fields must all match. Repeating a field means either value. Put `!` i
 | `host` `sni` | DNS name, TLS SNI or HTTP Host (substring or glob) | `host:*google*` `sni:api.github.com` |
 | `method` `uri` `ua` | HTTP request method, path and user agent | `method:POST` `uri:*firmware*` |
 | `ja4` | TLS client fingerprint, from the start or as a glob | `ja4:t13d1516h2` |
-| `cert` | certificate subject, issuer, name or SHA-256 | `cert:*AsyncRAT*` |
+| `cert` | certificate subject, issuer, name, SHA-256 or SHA-1 | `cert:*AsyncRAT*` |
 | `bytes` `sent` `recv` `packets` `sessions` | size tests on whole conversations | `bytes>1M` `sent>500k` `sessions>=10` |
 | `score` | triage score, 0 to 100 | `score>=60` |
 | `tag` | triage tag (names are in the table below) | `tag:periodic` `!tag:http` |
@@ -89,8 +90,11 @@ The score adds up a conversation's tags and stops at 100. Click a conversation t
 | `upload` | 15 | over 1 MB sent, and more than three times what came back |
 | `same-size` | 10 | nearly every session sent the same small amount |
 | `http` | 10 | HTTP in the clear |
+| `known-cert` | 60 | the certificate is on a list of malware servers' certificates |
+| `known-bad` | 40 | the address or name was used by malware around the time of the capture |
+| `bad-network` | 30 | the address is in a network Spamhaus lists as run or hijacked by criminals |
 
-60 and up is high, 40 and up is medium. No single tag scores high on its own. Tags are worked out over the whole capture, so filtering or zooming in doesn't change them.
+60 and up is high, 40 and up is medium. No behavior scores high on its own; only a known malware certificate does. The last three tags come from [threat lists](#threat-intel) and only ever add to the score. No list has everything, so behavior alone can still reach 100. Tags are worked out over the whole capture, so filtering or zooming in doesn't change them.
 
 **It ranks leads. It doesn't give verdicts.** A video call to a bare IP scores 40, and malware that blends in can score 0.
 
@@ -109,7 +113,7 @@ Public malware captures with a documented C2 address, each one mixed into eight 
 | [NetSupport](https://github.com/corelight/zeek-netsupport-detector) | plain HTTP on port 443 | 35 | 1st |
 | [njRAT](https://github.com/keithjjones/zeek-njrat-detector) | an ngrok tunnel | 20 | tied 2nd |
 
-The home browsing itself never scored above 25.
+These scores are from behavior alone, without the threat lists. The home browsing itself never scored above 25.
 
 **It still misses things.** Of 25 captures from infected machines, 6 raised no warning at all (FormBook, SquirrelWaffle and AgentTesla samples). C2 that uses an ordinary domain, a valid certificate and one quiet connection scores 0. Connections already open when the capture began are judged on less. Most of these tags were also written with some of these captures in hand, so the table shows what the rules do, not how they'll do on the next family.
 
@@ -129,6 +133,25 @@ A 5.6 GB capture took 19 seconds and 204 MB of memory, and became a 1.4 MB file.
 
 **Zeek logs** open in the viewer too. `conn.log` is enough; select `dns.log`, `ssl.log`, `http.log` and `x509.log` along with it for names, TLS details, requests and certificates. Tab-separated and JSON logs both work. The logs only have totals per session, so the timeline is an estimate, and check-ins inside one connection can't be seen.
 
+## Threat intel
+
+Behavior finds what nobody has reported yet. Lists add a name to what somebody has. flowloom carries a small one, gathered daily from sources that check their work: malware certificates from abuse.ch, criminal networks from Spamhaus, and indicators published by ESET, Volexity, Zscaler and Cisco Talos. [Where it comes from and what's left out](lists/intel-sources.md).
+
+- **It stays offline.** Every release has the list built in. **Update the built-in lists** gets a newer one when you ask.
+- **Dates matter.** Addresses change hands, so one only counts if the capture is from about the same time, 30 days before it was first reported to 60 days after it was last seen. Names get 90 days before and a year after. Certificates always count.
+- **Shared addresses don't count.** Neither does the rest of a site when only one page on it was reported.
+- **Every match says who reported it and when,** so you can check it.
+
+For example, one of the AsyncRAT captures above scores 80 on behavior. Its certificate had been on abuse.ch's list for eight days when the capture was taken, which takes it to 100 and gives it a name.
+
+**Bring your own:** drop a [ThreatFox](https://threatfox.abuse.ch/export/) export (CSV or JSON) onto the page, or any CSV with a header like this one. It stays in your browser. On the command line, use `--intel file.csv`.
+
+```
+indicator,family,first,last,source
+198.51.100.7:8080,ExampleRAT,2026-12-01,2026-12-14,our own sandbox
+evil[.]example,ExampleRAT,2026-12-03,,ticket 1234
+```
+
 ## Hiding popular sites
 
 **Hide popular sites** uses a built-in list of 10,000 sites, plus networks that only Google, Apple and Microsoft 365 use, for connections with no name. Clouds and CDNs anyone can rent (AWS, Azure, Google Cloud, Cloudflare, Fastly, Akamai) are never hidden by address. **Add your own list** takes a text file, one entry per line:
@@ -145,9 +168,9 @@ Popular isn't the same as safe, so the built-in list leaves out sites where anyo
 
 - A conversation that scores 60 or more stays visible.
 - If a site's name came only from the client's own SNI or Host header, which malware can fake, any warning tag keeps it visible. The same goes for matches by network.
-- A popular site with a self-signed certificate always stays visible, because that could be someone in the middle.
+- A popular site with a self-signed certificate always stays visible, because that could be someone in the middle. So does anything on a threat list.
 
-Your list stays in the browser and is forgotten when you close the page. **Update the built-in lists**, in the same menu, downloads the newest ones from this repository. That click is the only time flowloom goes online, and it sends nothing. The built-in lists are made by `tools/make_sitelist.py` and `tools/make_dyndns.py`, which also document the sources.
+Your list stays in the browser and is forgotten when you close the page. **Update the built-in lists**, in the same menu, downloads the newest ones from this repository. That click is the only time flowloom goes online, and it sends nothing. (The [live demo](https://alistair-lamb.github.io/flowloom/dist/flowloom.html) also gets the newest threat intel when it opens; your own copy doesn't.) The built-in lists are made by `tools/make_sitelist.py` and `tools/make_dyndns.py`, which also document the sources.
 
 ## On real infections
 
@@ -201,7 +224,7 @@ Zeek logs ──────► ┘
 
 ## Build
 
-The shipped `dist/flowloom.html` is self-contained (d3 7.9, d3-sankey 0.12.3, parser, triage rules, site lists, viewer and demo all inlined). To rebuild it:
+The shipped `dist/flowloom.html` is self-contained (d3 7.9, d3-sankey 0.12.3, parser, triage rules, site lists, threat intel, viewer and demo all inlined). To rebuild it:
 
 ```sh
 npm install        # only needed if vendor/ is missing
@@ -210,10 +233,11 @@ npm test           # all tests
 npm run demo       # regenerate the synthetic capture
 ```
 
-Source lives in `src/`: `parser.js` (pure JS, also runs under Node), `quic.js`, `ja4.js` and `cert.js` (QUIC's first packets, fingerprints, certificates), `zeek.js` and `session.js` (the other file formats), `open.js` (works out which is which), `triage.js` (tags and score), `exclude.js` (hiding listed sites) and `viewlink.js` (shared views), which also run under Node, `app.js` (the viewer) and `index.html` (layout and styles).
+Source lives in `src/`: `parser.js` (pure JS, also runs under Node), `quic.js`, `ja4.js` and `cert.js` (QUIC's first packets, fingerprints, certificates), `zeek.js` and `session.js` (the other file formats), `open.js` (works out which is which), `triage.js` (tags and score), `intel.js` (threat lists), `exclude.js` (hiding listed sites) and `viewlink.js` (shared views), which also run under Node, `app.js` (the viewer) and `index.html` (layout and styles).
 
 ## Limits
 
+- The threat lists are small on purpose and mostly know named malware. No match doesn't mean it's clean.
 - Every packet's time, size and direction is kept in browser memory, 17 bytes each. Beyond a hundred million packets, use the command line.
 - No full TCP stream reassembly. The TLS handshake is pieced together, and HTTP is read from the first segments a client sends.
 - TLS 1.3 encrypts the server's certificate, so there is none to read.
@@ -235,4 +259,4 @@ flowloom rebuilds an idea from traffic Sankey visualizations I made in Splunk ar
 
 MIT. JA4 was created by John Althouse and published by [FoxIO](https://github.com/FoxIO-LLC/ja4) under the BSD 3-Clause license; `src/ja4.js` is an independent implementation of JA4 only, not of JA4+. d3 and d3-sankey are ISC-licensed; their license files are in `vendor/`.
 
-`lists/top-sites.txt` is derived from the [Majestic Million](https://majestic.com/reports/majestic-million) (CC BY 3.0) and Cisco Umbrella's Top 1M, by way of the [MISP warning lists](https://github.com/MISP/misp-warninglists), filtered and merged. `lists/dynamic-dns.txt` comes from the MISP warning lists (CC0). `lists/owner-networks.txt` is picked by hand from the owners' published ranges.
+`lists/top-sites.txt` is derived from the [Majestic Million](https://majestic.com/reports/majestic-million) (CC BY 3.0) and Cisco Umbrella's Top 1M, by way of the [MISP warning lists](https://github.com/MISP/misp-warninglists), filtered and merged. `lists/dynamic-dns.txt` comes from the MISP warning lists (CC0). `lists/owner-networks.txt` is picked by hand from the owners' published ranges. `lists/intel.json` draws on Spamhaus DROP (c) The Spamhaus Project, abuse.ch, ESET, Volexity, Zscaler and Cisco Talos; their licenses are in [`lists/intel-sources.md`](lists/intel-sources.md).

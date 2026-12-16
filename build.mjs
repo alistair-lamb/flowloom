@@ -1,5 +1,5 @@
 // Build dist/flowloom.html: one self-contained file with d3, d3-sankey, the parser,
-// the triage and exclusion rules, the site lists, the viewer and the gzipped demo capture inlined. No network needed to run it.
+// the triage and exclusion rules, the site lists, the threat intel, the viewer and the gzipped demo capture inlined. No network needed to run it.
 //   node build.mjs            -> with the demo capture
 //   node build.mjs --no-demo  -> without it (smaller)
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -29,10 +29,12 @@ html = html
   .replace('<!--SESSION-->', () => safe(r('./src/session.js')))
   .replace('<!--ZEEK-->', () => safe(r('./src/zeek.js')))
   .replace('<!--OPEN-->', () => safe(r('./src/open.js')))
+  .replace('<!--INTEL-->', () => safe(r('./src/intel.js')))
   .replace('<!--TRIAGE-->', () => safe(r('./src/triage.js')))
   .replace('<!--EXCLUDE-->', () => safe(r('./src/exclude.js')))
   .replace('<!--VIEWLINK-->', () => safe(r('./src/viewlink.js')))
   .replace('<!--SITES-->', () => gzipSync(r('./lists/top-sites.txt'), { level: 9 }).toString('base64'))
+  .replace('<!--THREATS-->', () => gzipSync(r('./lists/intel.json'), { level: 9 }).toString('base64'))
   .replace('<!--NETWORKS-->', () => r('./lists/owner-networks.txt').trim())
   .replace('<!--DYNDNS-->', () => r('./lists/dynamic-dns.txt').trim())
   .replace('<!--APP-->', () => safe(r('./src/app.js')))

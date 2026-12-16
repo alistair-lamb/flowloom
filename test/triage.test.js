@@ -111,7 +111,7 @@ const judge = judge1;
 assert.deepStrictEqual([judge([flow()], named).score, judge([flow()], named).level], [0, 'low']);
 assert.deepStrictEqual([judge([flow()]).score, judge([flow()]).level], [40, 'medium']);
 assert.deepStrictEqual([judge([flow({ tls: 'full' })]).score, judge([flow({ tls: 'full' })]).level], [60, 'high']);
-assert(Object.values(T.POINTS).every((p) => p < T.HIGH), 'one tag alone is never high');
+assert(Object.entries(T.POINTS).every(([k, p]) => p < T.HIGH || k === 'known-cert'), 'behavior alone is never high from one tag');
 
 // conversations split on source, destination and service
 assert.strictEqual(T.analyze([flow(), flow({ c: '10.0.0.6' }), flow({ s: '203.0.113.10' }), flow({ svc: '80/tcp', sp: 80 })], { names: {}, dnsSeen: true }).size, 4);
