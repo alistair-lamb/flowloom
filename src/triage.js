@@ -4,6 +4,12 @@
 (function (root) {
   'use strict';
 
+  // What each tag adds to a conversation's score. No single tag reaches 60 ("high"): it takes signals stacking up.
+  const POINTS = {
+    'no-dns': 40, periodic: 25, jittered: 20, 'no-sni': 20, 'dyn-dns': 20, 'tls-port': 15, upload: 15, 'same-size': 10, http: 10,
+  };
+  const HIGH = 60, MEDIUM = 40;
+
   function isPrivate(ip) {
     return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.|fe80:|fc|fd|::1$)/i.test(ip);
   }
@@ -94,11 +100,13 @@
     if (c.bc >= 1e6 && c.bc > 3 * c.bs) tags.push({ id: 'upload', warn: true });
     if (!c.grp && sameSize(c)) tags.push({ id: 'same-size', warn: false });
     if (c.flows.some((f) => f.http)) tags.push({ id: 'http', warn: false });
-    return { periodic, tags };
+    for (const t of tags) t.points = POINTS[t.id];
+    const score = Math.min(100, tags.reduce((s, t) => s + t.points, 0));
+    return { periodic, tags, score, level: score >= HIGH ? 'high' : score >= MEDIUM ? 'medium' : 'low' };
   }
 
   // Judge every conversation once, over the whole capture, so a filter or time window can't change the verdict.
-  // ctx: { names: { ip: [name, …] }, dnsSeen: boolean, dynDns: Set of domains }. Returns a Map of convKey -> { periodic, tags }.
+  // ctx: { names: { ip: [name, …] }, dnsSeen: boolean, dynDns: Set of domains }. Returns a Map of convKey -> { periodic, tags, score, level }.
   function analyze(flows, ctx) {
     const convs = new Map();
     for (const f of flows) {
@@ -113,7 +121,7 @@
     return out;
   }
 
-  const api = { analyze, convKey, periodicity, isPrivate, inDomains, parseDomains };
+  const api = { POINTS, HIGH, analyze, convKey, periodicity, isPrivate, inDomains, parseDomains };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.FlowloomTriage = api;
 })(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);

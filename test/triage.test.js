@@ -69,6 +69,13 @@ assert.deepStrictEqual(ids([flow({ bc: 2e6, bs: 1e6 })], named), []);
 assert.deepStrictEqual(ids([flow({ bc: 6e5 }), flow({ bc: 6e5 })], named), ['upload'], 'sessions add up');
 assert.deepStrictEqual(ids([flow({ http: [{ method: 'GET' }] })], named), ['http']);
 
+// score
+const judge = (flows, ctx) => Array.from(T.analyze(flows, Object.assign({ names: {}, dnsSeen: true }, ctx)).values())[0];
+assert.deepStrictEqual([judge([flow()], named).score, judge([flow()], named).level], [0, 'low']);
+assert.deepStrictEqual([judge([flow()]).score, judge([flow()]).level], [40, 'medium']);
+assert.deepStrictEqual([judge([flow({ tls: 'full' })]).score, judge([flow({ tls: 'full' })]).level], [60, 'high']);
+assert(Object.values(T.POINTS).every((p) => p < T.HIGH), 'one tag alone is never high');
+
 // conversations split on source, destination and service
 assert.strictEqual(T.analyze([flow(), flow({ c: '10.0.0.6' }), flow({ s: '203.0.113.10' }), flow({ svc: '80/tcp', sp: 80 })], { names: {}, dnsSeen: true }).size, 4);
 
@@ -80,5 +87,7 @@ const t = T.analyze(r.flows, { names: r.names, dnsSeen: r.meta.dnsSeen });
 const tags = (key) => t.get(key).tags.map((x) => x.id);
 assert.deepStrictEqual(tags('192.168.1.23|203.0.113.66|8443/6'), ['periodic', 'no-dns', 'no-sni', 'upload', 'same-size']);
 assert.deepStrictEqual(tags('192.168.1.195|203.0.113.151|443/6'), ['periodic', 'upload'], 'the IP camera');
-assert.strictEqual(Array.from(t.values()).filter((x) => x.tags.filter((g) => g.warn).length >= 3).length, 1);
+const c2 = t.get('192.168.1.23|203.0.113.66|8443/6');
+assert.strictEqual(c2.score, 100, 'capped');
+assert(Array.from(t.values()).every((x) => x === c2 || x.score <= 40), 'nothing else comes close');
 console.log('all triage tests passed');
