@@ -723,11 +723,13 @@
   // ------------------------------------------------------------ analysis helpers
   const TAG_TEXT = {
     periodic: (t) => 'periodic ~' + fmtDur(t.periodic.med),
+    jittered: (t) => 'periodic ~' + fmtDur(t.periodic.med) + ', jittered',
     'no-dns': () => 'no DNS lookup',
     'no-sni': () => 'TLS, no SNI',
     'tls-port': () => 'TLS on an unusual port',
     'dyn-dns': () => 'dynamic DNS',
     upload: () => 'upload heavy',
+    'same-size': () => 'same-size check-ins',
     http: () => 'cleartext HTTP',
   };
   function tagsFor(c) {
@@ -864,8 +866,8 @@
     if (per) {
       const span = (D.t1 - D.t0) || 1;
       const maxB = d3.max(fl, (f) => f.bc + f.bs);
-      h += '<h3>Beaconing</h3><p style="margin:0">A new session every <b>~' + fmtDur(per.med) + '</b>: ' + per.within + ' of ' + per.of + ' gaps within ±10% of the median' +
-        (isFinite(per.jitter) ? ', jitter ' + (per.jitter * 100).toFixed(1) + '%' : '') + '.</p>';
+      h += '<h3>Beaconing</h3><p style="margin:0">A new session every <b>~' + fmtDur(per.med) + '</b>: ' + per.within + ' of ' + per.of + ' gaps within ±' + (per.steady ? 10 : 60) + '% of the median' +
+        (per.steady ? ', jitter ' + (per.jitter * 100).toFixed(1) + '%' : '. A typical gap is ' + Math.round(per.spread * 100) + '% off it, which looks like a timer with random jitter') + '.</p>';
       h += '<div class="strip">' + fl.map((f) => '<i class="' + ((f.bc + f.bs) > maxB * 0.5 && maxB > 20 * d3.median(fl, (x) => x.bc + x.bs) ? 'big' : '') + '" style="left:' + ((f.first - D.t0) / span * 100).toFixed(2) + '%" title="' + esc(fmtClock(new Date(f.first * 1000)) + ' · ' + fmtBytes(f.bc + f.bs)) + '"></i>').join('') + '</div>';
     }
     h += '<h3>Endpoints</h3><dl class="kv">' +

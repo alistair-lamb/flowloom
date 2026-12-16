@@ -19,7 +19,11 @@
     return Math.sqrt(values.reduce((s, x) => s + (x - mean) ** 2, 0) / (values.length - 1));
   }
 
-  // Sessions that start on a regular interval: at least 80% of the gaps within 10% of the median gap.
+  // Sessions that start on a regular interval. Two ways to qualify:
+  //   steady    5+ sessions, 80% of the gaps within 10% of the median gap
+  //   jittered  8+ sessions, half the gaps within 28% of the median and 80% within 60%. Holds up to about
+  //             +/-50% of random jitter; random (Poisson) traffic passes under 2% of the time.
+  // spread is how far a typical gap sits from the median, as a fraction of it.
   function periodicity(starts) {
     if (starts.length < 5) return null;
     const t = Float64Array.from(starts).sort();
@@ -27,10 +31,14 @@
     for (let i = 1; i < t.length; i++) gaps.push(t[i] - t[i - 1]);
     const med = median(gaps);
     if (med < 2) return null;
-    const close = gaps.filter((x) => Math.abs(x - med) <= med * 0.1);
+    const within = (share) => gaps.filter((x) => Math.abs(x - med) <= med * share);
+    const spread = median(gaps.map((x) => Math.abs(x - med))) / med;
+    const close = within(0.1);
     const jitter = close.length > 1 ? deviation(close) / med : 0;
-    if (close.length / gaps.length < 0.8 || jitter > 0.05) return null;
-    return { med, within: close.length, of: gaps.length, jitter };
+    if (close.length / gaps.length >= 0.8 && jitter <= 0.05) return { steady: true, med, within: close.length, of: gaps.length, jitter, spread };
+    const near = within(0.6);
+    if (starts.length >= 8 && spread <= 0.28 && near.length / gaps.length >= 0.8) return { steady: false, med, within: near.length, of: gaps.length, jitter: null, spread };
+    return null;
   }
 
   // Ports where TLS is expected. 3389 is there because RDP wraps itself in TLS.
@@ -60,10 +68,21 @@
       c.sp !== 53 && c.sp !== 123 && !c.flows.some((f) => f.sni);
   }
 
+  const SMALL = 50e3;   // a check-in moves little data; video players also fetch on a loose rhythm, but in big pieces
+
+  // Check-ins from one implant tend to be nearly the same size: 80% of sessions within 10% of the median sent.
+  function sameSize(c) {
+    if (c.flows.length < 5 || c.sp === 53 || c.sp === 123) return false;
+    const sent = c.flows.map((f) => f.bc);
+    const med = median(sent);
+    return med < 5000 && sent.filter((x) => Math.abs(x - med) <= med * 0.1).length / sent.length >= 0.8;
+  }
+
   function triage(c, ctx) {
-    const periodic = periodicity(c.flows.map((f) => f.first));
+    let periodic = periodicity(c.flows.map((f) => f.first));
+    if (periodic && !periodic.steady && median(c.flows.map((f) => f.bc + f.bs)) > SMALL) periodic = null;
     const tags = [];
-    if (periodic && !c.grp) tags.push({ id: 'periodic', warn: true });   // broadcast and multicast are periodic by design
+    if (periodic && !c.grp) tags.push({ id: periodic.steady ? 'periodic' : 'jittered', warn: true });   // broadcast and multicast are periodic by design
     if (noDns(c, ctx)) tags.push({ id: 'no-dns', warn: true });
     if (!c.grp && !isPrivate(c.s)) {
       const tls = c.flows.filter((f) => f.tls);
@@ -73,6 +92,7 @@
       if (ctx.dynDns && (ctx.names[c.s] || []).some((n) => inDomains(n, ctx.dynDns))) tags.push({ id: 'dyn-dns', warn: true });
     }
     if (c.bc >= 1e6 && c.bc > 3 * c.bs) tags.push({ id: 'upload', warn: true });
+    if (!c.grp && sameSize(c)) tags.push({ id: 'same-size', warn: false });
     if (c.flows.some((f) => f.http)) tags.push({ id: 'http', warn: false });
     return { periodic, tags };
   }
