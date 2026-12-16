@@ -102,7 +102,7 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:10px
   </div>
   <button class="btn icon" id="theme" title="Switch light / dark" aria-label="Switch light or dark theme"></button>
   <button class="btn primary" id="open">Open capture</button>
-  <input type="file" id="file" accept=".pcap,.pcapng,.cap,.dmp,application/vnd.tcpdump.pcap" hidden>
+  <input type="file" id="file" multiple hidden>
   <input type="file" id="listfile" accept=".txt,.csv,.list,.lst,.conf,text/plain" hidden>
   <div class="menu">
     <button class="btn" id="exportBtn" aria-haspopup="true">Export</button>
@@ -251,7 +251,7 @@ footer{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:stretch
 #toast{position:fixed;left:50%;bottom:134px;transform:translateX(-50%);z-index:70;background:var(--ink);color:var(--bg);padding:9px 14px;border-radius:8px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
 #toast.on{opacity:1}
 </style>
-<div class="ov drop" id="dropOv"><div class="box"><b>Drop to weave</b><p>A .pcap or .pcapng capture, or a .txt list of sites to hide. It all stays in your browser.</p></div></div>
+<div class="ov drop" id="dropOv"><div class="box"><b>Drop to weave</b><p>A capture, Zeek logs, or a .txt list of sites to hide. It all stays in your browser.</p></div></div>
 <div class="ov" id="busyOv"><div class="box"><b id="busyT">Parsing capture</b><p id="busyP">Starting…</p><div class="bar"><i id="busyBar"></i></div></div></div>
 <div class="pop" id="listPop">
   <button data-l="file">Choose a file…<span>One domain, IP address or range per line. It stays in this browser.</span></button>
@@ -267,6 +267,9 @@ footer{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:stretch
 <!--JA4-->
 <!--CERT-->
 <!--PARSER-->
+<!--SESSION-->
+<!--ZEEK-->
+<!--OPEN-->
 </script>
 <script>
 <!--TRIAGE-->

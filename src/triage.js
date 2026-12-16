@@ -110,6 +110,21 @@
     return new Set(text.split('\n').map((l) => l.trim().toLowerCase()).filter((l) => l && l[0] !== '#'));
   }
 
+  const PROTO = { 1: 'icmp', 2: 'igmp', 6: 'tcp', 17: 'udp', 41: 'ipv6', 47: 'gre', 50: 'esp', 51: 'ah', 58: 'icmp6', 89: 'ospf', 132: 'sctp' };
+  function isGroupIP(ip) {
+    return /^(22[4-9]|23\d)\./.test(ip) || ip === '255.255.255.255' || /^ff[0-9a-f]{2}:/i.test(ip);
+  }
+  // Gives each session its protocol name, its service, and whether it went to a broadcast or multicast address.
+  function label(flows) {
+    for (const f of flows) {
+      f.pn = PROTO[f.proto] || String(f.proto);
+      f.svc = f.proto === 6 || f.proto === 17 ? f.sp + '/' + f.pn : f.pn;
+      // destination MAC group bit, group IP ranges, or x.x.x.255 when there is no MAC to go on
+      f.grp = f.mcast || isGroupIP(f.s) || (!f.l2 && /\.255$/.test(f.s));
+    }
+    return flows;
+  }
+
   function convKey(f) { return f.c + '|' + f.s + '|' + f.svc; }
 
   // A public address contacted without resolving a name first. Says nothing if the capture holds no DNS at all,
@@ -173,7 +188,7 @@
     return out;
   }
 
-  const api = { POINTS, HIGH, analyze, convKey, periodicity, rhythm, isPrivate, inDomains, parseDomains };
+  const api = { POINTS, HIGH, analyze, label, isGroupIP, convKey, periodicity, rhythm, isPrivate, inDomains, parseDomains };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.FlowloomTriage = api;
 })(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);
