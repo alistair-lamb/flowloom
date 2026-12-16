@@ -10,6 +10,7 @@
  *          start is true if its beginning was captured (a SYN or a QUIC Initial);
  *          opens is what a TCP client sent first, 'tls' or 'other';
  *          beats are the times it spoke up after a second of quiet, kept when there are 8 or more;
+ *          ja4 is the client's JA4 fingerprint, once its whole ClientHello was seen;
  *          tls is 'full' when the whole ClientHello was seen, 'partial' when only some of it was
  *   pk     per-packet columns (flow index, timestamp, wire length, direction)
  *   names  ip -> [hostnames] learned from DNS answers, TLS SNI and HTTP Host
@@ -19,6 +20,7 @@
 (function (root) {
   'use strict';
   const { readInitial } = root.FlowloomQuic || require('./quic.js');
+  const { ja4 } = root.FlowloomJA4 || require('./ja4.js');
 
   const SERVICE_PORTS = new Set([
     20, 21, 22, 23, 25, 53, 67, 68, 69, 80, 81, 88, 110, 111, 119, 123, 135, 137, 138, 139,
@@ -284,7 +286,7 @@
         s: clientIsSrc ? dst : src, sp: clientIsSrc ? dport : sport,
         first: ts, last: ts, pc: 0, ps: 0, bc: 0, bs: 0,
         syn: false, fin: false, rst: false, synack: false, peek: 0,
-        sni: null, alpn: null, tls: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, isn: -1, opens: null, beats: null, up: 0, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
+        sni: null, alpn: null, tls: null, ja4: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, isn: -1, opens: null, beats: null, up: 0, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
       };
       idx = flows.length;
       flows.push(f);
@@ -376,7 +378,7 @@
         if (t.sni && !f.sni) { f.sni = t.sni; learnName(f.s, t.sni, 'sni'); }
         if (t.alpn) f.alpn = t.alpn;
       }
-      if (have === h.buf.length) { f.tls = 'full'; f.hello = null; }
+      if (have === h.buf.length) { f.tls = 'full'; f.ja4 = ja4(h.buf, 0, have, 't'); f.hello = null; }
       return true;
     }
 
@@ -400,7 +402,7 @@
         if (t.sni && !f.sni) { f.sni = t.sni; learnName(f.s, t.sni, 'sni'); }
         if (t.alpn) f.alpn = t.alpn;
       }
-      if (have >= need) { f.tls = 'full'; f.quic = null; }
+      if (have >= need) { f.tls = 'full'; f.ja4 = ja4(h.buf, 0, need, 'q'); f.quic = null; }
     }
 
     function account(proto, src, sport, dst, dport, ts, origLen, tcpFlags, pay, payEnd, icmpType, seq) {
