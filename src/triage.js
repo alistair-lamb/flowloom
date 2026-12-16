@@ -33,6 +33,25 @@
     return { med, within: close.length, of: gaps.length, jitter };
   }
 
+  // Ports where TLS is expected. 3389 is there because RDP wraps itself in TLS.
+  const TLS_PORTS = new Set([25, 110, 143, 443, 465, 563, 587, 636, 853, 989, 990, 993, 995, 1433, 2376, 3269, 3306, 3389, 5061, 5222, 5223,
+    5228, 5229, 5230, 5269, 5432, 5671, 6443, 6514, 8443, 8883, 9443]);
+  const MAIL_PORTS = new Set([25, 465, 587]);   // mail servers often skip SNI
+
+  // True if the name, or any parent of it, is in the set: "a.b.example.com" matches "example.com".
+  function inDomains(name, set) {
+    for (let d = name; d;) {
+      if (set.has(d)) return true;
+      const dot = d.indexOf('.');
+      if (dot < 0) return false;
+      d = d.slice(dot + 1);
+    }
+    return false;
+  }
+  function parseDomains(text) {
+    return new Set(text.split('\n').map((l) => l.trim().toLowerCase()).filter((l) => l && l[0] !== '#'));
+  }
+
   function convKey(f) { return f.c + '|' + f.s + '|' + f.svc; }
 
   // A public address contacted without resolving a name first. Says nothing if the capture holds no DNS at all.
@@ -46,13 +65,20 @@
     const tags = [];
     if (periodic && !c.grp) tags.push({ id: 'periodic', warn: true });   // broadcast and multicast are periodic by design
     if (noDns(c, ctx)) tags.push({ id: 'no-dns', warn: true });
+    if (!c.grp && !isPrivate(c.s)) {
+      const tls = c.flows.filter((f) => f.tls);
+      // only a complete hello proves the name is missing rather than cut off
+      if (tls.some((f) => f.tls === 'full') && !tls.some((f) => f.sni) && !MAIL_PORTS.has(c.sp)) tags.push({ id: 'no-sni', warn: true });
+      if (tls.length && !TLS_PORTS.has(c.sp)) tags.push({ id: 'tls-port', warn: true });
+      if (ctx.dynDns && (ctx.names[c.s] || []).some((n) => inDomains(n, ctx.dynDns))) tags.push({ id: 'dyn-dns', warn: true });
+    }
     if (c.bc >= 1e6 && c.bc > 3 * c.bs) tags.push({ id: 'upload', warn: true });
     if (c.flows.some((f) => f.http)) tags.push({ id: 'http', warn: false });
     return { periodic, tags };
   }
 
   // Judge every conversation once, over the whole capture, so a filter or time window can't change the verdict.
-  // ctx: { names: { ip: [name, …] }, dnsSeen: boolean }. Returns a Map of convKey -> { periodic, tags }.
+  // ctx: { names: { ip: [name, …] }, dnsSeen: boolean, dynDns: Set of domains }. Returns a Map of convKey -> { periodic, tags }.
   function analyze(flows, ctx) {
     const convs = new Map();
     for (const f of flows) {
@@ -67,7 +93,7 @@
     return out;
   }
 
-  const api = { analyze, convKey, periodicity, isPrivate };
+  const api = { analyze, convKey, periodicity, isPrivate, inDomains, parseDomains };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.FlowloomTriage = api;
 })(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);

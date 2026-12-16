@@ -24,6 +24,7 @@ html = html
   .replace('<!--SANKEY-->', () => '<script>' + safe(vendor('d3-sankey/dist/d3-sankey.min.js')) + '</script>')
   .replace('<!--PARSER-->', () => safe(r('./src/parser.js')))
   .replace('<!--TRIAGE-->', () => safe(r('./src/triage.js')))
+  .replace('<!--DYNDNS-->', () => r('./lists/dynamic-dns.txt').trim())
   .replace('<!--APP-->', () => safe(r('./src/app.js')))
   .replace('<!--DEMO-->', () => demo);
 
