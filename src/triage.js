@@ -6,7 +6,7 @@
 
   // What each tag adds to a conversation's score. No single tag reaches 60 ("high"): it takes signals stacking up.
   const POINTS = {
-    'no-dns': 40, periodic: 25, jittered: 20, 'no-sni': 20, 'dyn-dns': 20, 'tls-port': 15, upload: 15, 'same-size': 10, http: 10,
+    'no-dns': 40, periodic: 25, 'plain-443': 25, jittered: 20, heartbeat: 20, 'no-sni': 20, 'dyn-dns': 20, 'tls-port': 15, upload: 15, 'same-size': 10, http: 10,
   };
   const HIGH = 60, MEDIUM = 40;
 
@@ -47,6 +47,47 @@
     return null;
   }
 
+  // A timer ticking inside one connection, possibly with other traffic in between. Looks for the longest run of beats
+  // a fixed step apart, then asks how likely that run would be if the same beats fell at random.
+  function rhythm(beats) {
+    const n = Math.min(beats.length, 400);
+    if (n < 8) return null;
+    const span = beats[n - 1] - beats[0];
+    const tried = new Set();
+    let best = null;
+    for (let i = 0; i < Math.min(n, 60); i++) {
+      for (let j = i + 1; j < Math.min(n, i + 6); j++) {
+        const step = beats[j] - beats[i];
+        const bin = Math.round(Math.log(step) / 0.02);
+        if (step < 2 || step * 7 > span || tried.has(bin)) continue;
+        tried.add(bin);
+        const tol = Math.max(0.25, step * 0.03);
+        for (let s = i; s < n && beats[s] < beats[i] + step; s++) {
+          let at = beats[s], hits = 1;
+          for (let k = s + 1; k < n; k++) {
+            if (beats[k] > at + step + tol) break;
+            if (beats[k] >= at + step - tol) { at = beats[k]; hits++; }
+          }
+          // most hits wins, so a 10 s timer isn't reported as a 20 s one
+          if (at - beats[s] >= span * 0.6 && (!best || hits > best.hits)) best = { step, tol, hits, length: at - beats[s] };
+        }
+      }
+    }
+    if (!best || best.hits < 8) return null;
+    const chance = 1 - Math.exp(-(n / span) * 2 * best.tol);          // of a beat landing in any one slot
+    const luck = n * tried.size * Math.pow(chance, best.hits - 1);
+    return luck < 0.01 ? { med: best.length / (best.hits - 1), hits: best.hits } : null;
+  }
+  function heartbeat(c) {
+    for (const f of c.flows) {
+      if (!f.beats || f.bc / f.beats.length > 5000) continue;
+      const p = periodicity(f.beats);
+      const r = p ? { med: p.med, hits: p.within + 1 } : rhythm(f.beats);
+      if (r) return r;
+    }
+    return null;
+  }
+
   // Ports where TLS is expected. 3389 is there because RDP wraps itself in TLS.
   const TLS_PORTS = new Set([25, 110, 143, 443, 465, 563, 587, 636, 853, 989, 990, 993, 995, 1433, 2376, 3269, 3306, 3389, 5061, 5222, 5223,
     5228, 5229, 5230, 5269, 5432, 5671, 6443, 6514, 8443, 8883, 9443]);
@@ -70,8 +111,9 @@
 
   // A public address contacted without resolving a name first. Says nothing if the capture holds no DNS at all,
   // if the connection was already open when the capture began (its lookup would have come before), or if only part
-  // of its ClientHello was captured (the name may be in the rest).
+  // of its ClientHello was captured (the name may be in the rest). A bare IP in the HTTP Host header settles it alone.
   function noDns(c, ctx) {
+    if (!isPrivate(c.s) && !c.grp && !ctx.names[c.s] && c.flows.some((f) => f.http && f.http.some((h) => h.host && h.host.replace(/:\d+$/, '') === c.s))) return true;
     return ctx.dnsSeen && (c.proto === 6 || c.proto === 17) && !isPrivate(c.s) && !c.grp && !ctx.names[c.s] &&
       c.sp !== 53 && c.sp !== 123 && !c.flows.some((f) => f.sni) && c.flows.some((f) => f.start) && !c.flows.some((f) => f.tls === 'partial');
   }
@@ -99,16 +141,19 @@
       if (tls.length && !TLS_PORTS.has(c.sp)) tags.push({ id: 'tls-port', warn: true });
       if (ctx.dynDns && (ctx.names[c.s] || []).some((n) => inDomains(n, ctx.dynDns))) tags.push({ id: 'dyn-dns', warn: true });
     }
+    const beat = c.grp ? null : heartbeat(c);
+    if (beat) tags.push({ id: 'heartbeat', warn: !isPrivate(c.s) && !ctx.names[c.s] });   // chat apps do this too, so a known name makes it a detail
+    if (c.sp === 443 && c.proto === 6 && !isPrivate(c.s) && c.flows.some((f) => f.opens === 'other')) tags.push({ id: 'plain-443', warn: true });
     if (c.bc >= 1e6 && c.bc > 3 * c.bs) tags.push({ id: 'upload', warn: true });
     if (!c.grp && sameSize(c)) tags.push({ id: 'same-size', warn: false });
     if (c.flows.some((f) => f.http)) tags.push({ id: 'http', warn: false });
     for (const t of tags) t.points = POINTS[t.id];
     const score = Math.min(100, tags.reduce((s, t) => s + t.points, 0));
-    return { periodic, tags, score, level: score >= HIGH ? 'high' : score >= MEDIUM ? 'medium' : 'low' };
+    return { periodic, beat, tags, score, level: score >= HIGH ? 'high' : score >= MEDIUM ? 'medium' : 'low' };
   }
 
   // Judge every conversation once, over the whole capture, so a filter or time window can't change the verdict.
-  // ctx: { names: { ip: [name, …] }, dnsSeen: boolean, dynDns: Set of domains }. Returns a Map of convKey -> { periodic, tags, score, level }.
+  // ctx: { names: { ip: [name, …] }, dnsSeen: boolean, dynDns: Set of domains }. Returns a Map of convKey -> { periodic, beat, tags, score, level }.
   function analyze(flows, ctx) {
     const convs = new Map();
     for (const f of flows) {
@@ -123,7 +168,7 @@
     return out;
   }
 
-  const api = { POINTS, HIGH, analyze, convKey, periodicity, isPrivate, inDomains, parseDomains };
+  const api = { POINTS, HIGH, analyze, convKey, periodicity, rhythm, isPrivate, inDomains, parseDomains };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.FlowloomTriage = api;
 })(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);

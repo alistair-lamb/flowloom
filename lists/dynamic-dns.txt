@@ -1,4 +1,4 @@
-# 973 dynamic DNS domains. Built by tools/make_dyndns.py from the MISP dynamic-dns warning list (CC0), version 20261206.
+# 996 dynamic DNS and tunnel domains. Built by tools/make_dyndns.py, mostly from the MISP dynamic-dns warning list (CC0), version 20261206.
 0000000000000000000000.com
 0000004.xyz
 001www.com
@@ -87,6 +87,7 @@ bloodforthebloodgod.com
 bmvl.ru
 boblove.org
 boldlygoingnowhere.org
+bore.pub
 bot.nu
 bounceme.net
 bouncers4rent.com
@@ -153,6 +154,7 @@ ddnslive.com
 de-a.org
 dearabba.org
 demoteam.ch
+devtunnels.ms
 ditchyourip.com
 diyplans.org
 dmtr.ru
@@ -585,6 +587,7 @@ lflink.com
 lflinkup.com
 lflinkup.net
 lflinkup.org
+lhr.life
 likes-pie.com
 likescandy.com
 line.pm
@@ -593,6 +596,10 @@ linkpc.net
 linuxd1.com
 litecsys.com
 livewave.ru
+loca.lt
+localhost.run
+localto.net
+localtunnel.me
 loginto.me
 logular.com
 longmusic.com
@@ -686,6 +693,11 @@ netlord.de
 networkguru.com
 networkoutpost.com
 nflfan.org
+ngrok-free.app
+ngrok-free.dev
+ngrok.app
+ngrok.dev
+ngrok.io
 nhlfan.net
 ninth.biz
 notici.as
@@ -721,6 +733,8 @@ otzo.com
 ourhobby.com
 ownip.net
 packeting.eu
+packetriot.net
+pagekite.me
 pakasak.com
 parikh.net
 patelmortgage.com
@@ -732,14 +746,20 @@ pgafan.net
 photo-cult.com
 photo-frame.com
 pii.at
+pinggy.io
+pinggy.link
 pixelfucker.com
 play.ai
+playit.gg
+ply.gg
 podzone.net
 podzone.org
 point2this.com
 pointto.us
 port0.org
 port25.biz
+portmap.host
+portmap.io
 possessed.us
 prettyweak.com
 priamaakcia.sk
@@ -818,6 +838,7 @@ servehumour.com
 serveirc.com
 serveminecraft.net
 servemp3.com
+serveo.net
 servep2p.com
 servepics.com
 servequake.com
@@ -877,6 +898,7 @@ teaches-yoga.com
 technopagans.com
 tecnova.com.br
 tedfullwood.com
+telebit.io
 tftpd.net
 thehomeserver.net
 thenest.org
@@ -890,6 +912,7 @@ toshibanetcam.com
 toythieves.com
 traeumtgerade.de
 trickip.net
+trycloudflare.com
 tscng.org
 tth.cl
 tvlinux.com

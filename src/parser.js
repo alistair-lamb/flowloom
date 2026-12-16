@@ -8,6 +8,8 @@
  *   meta   capture summary
  *   flows  one record per transport session (TCP connection, UDP/other exchange);
  *          start is true if its beginning was captured (a SYN or a QUIC Initial);
+ *          opens is what a TCP client sent first, 'tls' or 'other';
+ *          beats are the times it spoke up after a second of quiet, kept when there are 8 or more;
  *          tls is 'full' when the whole ClientHello was seen, 'partial' when only some of it was
  *   pk     per-packet columns (flow index, timestamp, wire length, direction)
  *   names  ip -> [hostnames] learned from DNS answers, TLS SNI and HTTP Host
@@ -282,7 +284,7 @@
         s: clientIsSrc ? dst : src, sp: clientIsSrc ? dport : sport,
         first: ts, last: ts, pc: 0, ps: 0, bc: 0, bs: 0,
         syn: false, fin: false, rst: false, synack: false, peek: 0,
-        sni: null, alpn: null, tls: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
+        sni: null, alpn: null, tls: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, isn: -1, opens: null, beats: null, up: 0, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
       };
       idx = flows.length;
       flows.push(f);
@@ -410,7 +412,7 @@
       if (c2s) { f.pc++; f.bc += origLen; if (frameGroup) f.mcast = true; } else { f.ps++; f.bs += origLen; }
       if (proto === 6) {
         if (tcpFlags & 0x02) f.start = true;
-        if ((tcpFlags & 0x12) === 0x02) f.syn = true;
+        if ((tcpFlags & 0x12) === 0x02) { f.syn = true; if (c2s) f.isn = (seq + 1) >>> 0; }
         if ((tcpFlags & 0x12) === 0x12) f.synack = true;
         if (tcpFlags & 0x01) f.fin = true;
         if (tcpFlags & 0x04) f.rst = true;
@@ -421,6 +423,15 @@
       }
       // application peeks on payload actually present in the capture
       if (pay >= 0 && payEnd > pay) {
+        if (proto === 6 && c2s) {
+          if (seq === f.isn && !f.opens) f.opens = b[pay] === 0x16 && b[pay + 1] === 0x03 ? 'tls' : 'other';
+          // when the client speaks up again after a second of quiet; a single byte is only a TCP keep-alive
+          if (payEnd - pay > 1) {
+            if (!f.beats) f.beats = [ts];
+            else if (ts - f.up > 1 && f.beats.length < 1000) f.beats.push(ts);
+            f.up = ts;
+          }
+        }
         if (proto === 17 && (f.sp === 53 || f.cp === 53 || f.sp === 5353)) {
           const d = parseDNS(b, pay, payEnd);
           if (d) {
@@ -606,7 +617,7 @@
     const resolved = Array.from(names).filter(([, m]) => Array.from(m.values()).includes('dns')).map(([ip]) => ip);
     const macObj = {};
     for (const [ip, m] of macs) macObj[ip] = m;
-    for (const f of flows) { delete f.peek; delete f.hello; delete f.early; delete f.quic; }
+    for (const f of flows) { delete f.peek; delete f.hello; delete f.early; delete f.quic; delete f.isn; delete f.up; if (f.beats && f.beats.length < 8) f.beats = null; }
     meta.l2 = Object.fromEntries(Array.from(l2).sort((x, y) => y[1] - x[1]));
     const arpOut = { requests: arp.requests, replies: arp.replies, gratuitous: arp.gratuitous, probes: arp.probes, hosts: arp.bind.size, conflicts: [] };
     for (const [ip, m] of arp.bind) {

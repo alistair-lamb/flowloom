@@ -11,6 +11,7 @@ const ids = (flows, ctx) => {
   assert.strictEqual(r.size, 1, 'expected one conversation');
   return Array.from(r.values())[0].tags.map((t) => t.id);
 };
+const judge1 = (flows, ctx) => Array.from(T.analyze(flows, Object.assign({ names: {}, dnsSeen: true }, ctx)).values())[0];
 const named = { names: { '203.0.113.9': ['example.com'] } };
 
 // periodic
@@ -48,6 +49,31 @@ assert.deepStrictEqual(ids([flow({ s: '192.168.1.9' })]), [], 'private address')
 assert.deepStrictEqual(ids([flow({ sp: 53, svc: '53/udp', proto: 17 })]), [], 'DNS itself');
 assert.deepStrictEqual(ids([flow({ proto: 1, svc: 'icmp' })]), [], 'ICMP');
 
+assert.deepStrictEqual(ids([flow({ http: [{ method: 'POST', host: '203.0.113.9' }] })], { dnsSeen: false }), ['no-dns', 'http'], 'a bare IP in the Host header proves it');
+assert.deepStrictEqual(ids([flow({ http: [{ method: 'GET', host: '203.0.113.9:8080' }] })], { dnsSeen: false }), ['no-dns', 'http']);
+assert.deepStrictEqual(ids([flow({ http: [{ method: 'GET', host: 'example.com' }] })], { dnsSeen: false }), ['http']);
+
+// check-ins inside one connection
+const ticks = (n, step, extra = []) => Array.from({ length: n }, (_, i) => i * step + (i % 3) * 0.1).concat(extra).sort((a, b) => a - b);
+assert.deepStrictEqual(ids([flow({ beats: ticks(12, 5) })], { dnsSeen: false }), ['heartbeat']);
+assert.strictEqual(judge1([flow({ beats: ticks(12, 5) })], named).tags[0].warn, false, 'with a known name it is only a detail');
+assert.deepStrictEqual(ids([flow({ beats: ticks(12, 5), bc: 9e5 })], { dnsSeen: false }), [], 'large transfers are not check-ins');
+assert.strictEqual(T.rhythm(ticks(6, 13.5)), null, 'too few');
+const busy = T.rhythm(ticks(9, 13.5, [3, 30.4, 47, 60, 88, 101.5]));
+assert(busy && Math.abs(busy.med - 13.5) < 0.2, 'other traffic in between');
+const twice = T.rhythm(ticks(16, 13.5, [3, 30.4, 47, 60, 88, 101.5]));
+assert(twice && Math.abs(twice.med - 13.5) < 0.2, 'not every second beat');
+let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+let fooled = 0;
+for (let i = 0; i < 2000; i++) { let t = 0; if (T.rhythm(Array.from({ length: 10 + (i % 40) }, () => (t += -8 * Math.log(rnd()))))) fooled++; }
+assert(fooled <= 10, 'random beats passed ' + fooled + ' times in 2000');
+
+// port 443 without TLS
+assert.deepStrictEqual(ids([flow({ opens: 'other' })], named), ['plain-443']);
+assert.deepStrictEqual(ids([flow({ opens: 'tls' })], named), []);
+assert.deepStrictEqual(ids([flow({ opens: null })], named), [], 'joined midway');
+assert.deepStrictEqual(ids([flow({ opens: 'other', sp: 8443, svc: '8443/tcp' })], named), []);
+
 // TLS without a server name
 assert.deepStrictEqual(ids([flow({ tls: 'full' })], named), ['no-sni']);
 assert.deepStrictEqual(ids([flow({ tls: 'partial' })], named), [], 'an incomplete hello proves nothing');
@@ -73,7 +99,7 @@ assert.deepStrictEqual(ids([flow({ bc: 6e5 }), flow({ bc: 6e5 })], named), ['upl
 assert.deepStrictEqual(ids([flow({ http: [{ method: 'GET' }] })], named), ['http']);
 
 // score
-const judge = (flows, ctx) => Array.from(T.analyze(flows, Object.assign({ names: {}, dnsSeen: true }, ctx)).values())[0];
+const judge = judge1;
 assert.deepStrictEqual([judge([flow()], named).score, judge([flow()], named).level], [0, 'low']);
 assert.deepStrictEqual([judge([flow()]).score, judge([flow()]).level], [40, 'medium']);
 assert.deepStrictEqual([judge([flow({ tls: 'full' })]).score, judge([flow({ tls: 'full' })]).level], [60, 'high']);
