@@ -840,6 +840,8 @@
     parts.push(LISTS.own ? '<button class="chip" id="ownlist" title="Remove your list">' + esc(LISTS.ownName) + ' (' + fmtInt(LISTS.own.size) + ') ✕</button>'
       : '<button class="chip" id="ownlist" aria-haspopup="true">Add your own list</button>');
     if (INTEL.own) parts.push('<button class="chip" id="ownintel" title="Remove your threat intel">' + esc(INTEL.ownName) + ' (' + fmtInt(INTEL.own.size) + ') ✕</button>');
+    const old = INTEL.builtin && FlowloomIntel.daysOld(INTEL.builtin);
+    if (old) parts.push('<button class="chip" id="oldintel" title="It may miss servers that came into use since. This downloads the newest lists from flowloom\'s GitHub; your capture isn\'t sent anywhere.">Threat intel is ' + fmtInt(old) + ' days old. Update</button>');
     if (m.unsupported) parts.push('<span class="err">' + fmtInt(m.unsupported) + (m.unsupported === 1 ? ' frame' : ' frames') + ' could not be decoded</span>');
     if (m.estimated) parts.push('<span title="These logs hold totals per session, so their bytes are spread evenly over each session\'s life">timeline estimated</span>');
     $('#sub').innerHTML = parts.join('');
@@ -1139,6 +1141,7 @@
   subEl.addEventListener('focusin', (e) => { const el = e.target.closest('[data-tip=l2]'); if (el && D) { const r = el.getBoundingClientRect(); tip.innerHTML = l2TipHTML(); tip.classList.add('on'); placeTip({ clientX: r.left, clientY: r.bottom, target: el }); } });
   subEl.addEventListener('focusout', hideTip);
   subEl.addEventListener('click', (e) => {
+    if (e.target.closest('#oldintel')) { updateLists(); return; }
     if (e.target.closest('#ownintel')) { INTEL.own = null; INTEL.ownName = ''; rejudge(); return; }
     if (e.target.closest('#known')) { S.hideList = !S.hideList; S.extra = { s: 0, v: 0, d: 0 }; render({ timeline: true }); }
     if (e.target.closest('#ownlist')) {

@@ -53,4 +53,12 @@ assert.strictEqual(S.domains.size, 10000);
 assert.strictEqual(S.skipped, 0);
 assert(S.keep.has('docs.google.com'));
 for (const d of ['googleusercontent.com', 'sharepoint.com', 'github.com', 'dropbox.com', 'discord.com', 'amazonaws.com', 'cloudfront.net', 'workers.dev', ...dyn]) assert(!S.domains.has(d), d + ' must not be hidden');
+// the list that ships: plenty of ordinary sites, and none where a stranger can host files, run servers or take over a machine
+const shipped = X.parseList(require('fs').readFileSync(require.resolve('../lists/top-sites.txt'), 'utf8'));
+assert.ok(shipped.domains.size >= 9500);
+for (const d of 'google.com microsoft.com apple.com netflix.com wikipedia.org fbcdn.net windowsupdate.com icloud.com'.split(' ')) assert.ok(shipped.domains.has(d), d);
+for (const d of ('gofile.io pcloud.com mega.nz dropbox.com justpaste.it pastebin.com telegra.ph github.com discord.com telegram.org amazonaws.com myqcloud.com oraclecloud.com workers.dev ' +
+  'action1.com anydesk.com teamviewer.com splashtop.com realvnc.com remotepc.com visualstudio.com ngrok.io sharefile.com com.be').split(' ')) assert.ok(!shipped.domains.has(d), d);
+for (const d of 'drive.google.com docs.google.com remotedesktop.google.com storage.googleapis.com'.split(' ')) assert.ok(shipped.keep.has(d), d);
+
 console.log('all exclusion list tests passed');

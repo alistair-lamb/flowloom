@@ -137,7 +137,7 @@ A 5.6 GB capture took 19 seconds and 204 MB of memory, and became a 1.4 MB file.
 
 Behavior finds what nobody has reported yet. Lists add a name to what somebody has. flowloom carries a small one, gathered daily from sources that check their work: malware certificates from abuse.ch, criminal networks from Spamhaus, and indicators published by ESET, Volexity, Zscaler and Cisco Talos. [Where it comes from and what's left out](lists/intel-sources.md).
 
-- **It stays offline.** Every release has the list built in. **Update the built-in lists** gets a newer one when you ask.
+- **It stays offline.** Every release has the list built in. **Update the built-in lists** gets a newer one when you ask, and a note appears once your copy's list is over 45 days old.
 - **Dates matter.** Addresses change hands, so one only counts if the capture is from about the same time, 30 days before it was first reported to 60 days after it was last seen. Names get 90 days before and a year after. Certificates always count.
 - **Shared addresses don't count.** Neither does the rest of a site when only one page on it was reported.
 - **Every match says who reported it and when,** so you can check it.
@@ -164,13 +164,15 @@ example.com          # and its subdomains
 !docs.example.com    # never hide this one
 ```
 
-Popular isn't the same as safe, so the built-in list leaves out sites where anyone can host content or run a command channel (GitHub, Dropbox, Discord, the big clouds), along with anything on a threat feed. Hiding also has limits:
+Popular isn't the same as safe, so the built-in list leaves out sites where anyone can host content or run a command channel (GitHub, Dropbox, Discord, the big clouds), the makers of remote-access tools, and anything on a threat feed. A name that merely sounds like one of those is left out until someone has checked it. Hiding also has limits:
 
 - A conversation that scores 60 or more stays visible.
 - If a site's name came only from the client's own SNI or Host header, which malware can fake, any warning tag keeps it visible. The same goes for matches by network.
 - A popular site with a self-signed certificate always stays visible, because that could be someone in the middle. So does anything on a threat list.
 
 Your list stays in the browser and is forgotten when you close the page. **Update the built-in lists**, in the same menu, downloads the newest ones from this repository. That click is the only time flowloom goes online, and it sends nothing. (The [live demo](https://alistair-lamb.github.io/flowloom/dist/flowloom.html) also gets the newest threat intel when it opens; your own copy doesn't.) The built-in lists are made by `tools/make_sitelist.py` and `tools/make_dyndns.py`, which also document the sources.
+
+**How it all stays current:** a GitHub job refreshes the threat intel every day. Another one rebuilds everything on the 1st of each month and proposes the changes, and once a person has looked them over, that becomes a new release.
 
 ## On real infections
 
@@ -259,4 +261,4 @@ flowloom rebuilds an idea from traffic Sankey visualizations I made in Splunk ar
 
 MIT. JA4 was created by John Althouse and published by [FoxIO](https://github.com/FoxIO-LLC/ja4) under the BSD 3-Clause license; `src/ja4.js` is an independent implementation of JA4 only, not of JA4+. d3 and d3-sankey are ISC-licensed; their license files are in `vendor/`.
 
-`lists/top-sites.txt` is derived from the [Majestic Million](https://majestic.com/reports/majestic-million) (CC BY 3.0) and Cisco Umbrella's Top 1M, by way of the [MISP warning lists](https://github.com/MISP/misp-warninglists), filtered and merged. `lists/dynamic-dns.txt` comes from the MISP warning lists (CC0). `lists/owner-networks.txt` is picked by hand from the owners' published ranges. `lists/intel.json` draws on Spamhaus DROP (c) The Spamhaus Project, abuse.ch, ESET, Volexity, Zscaler and Cisco Talos; their licenses are in [`lists/intel-sources.md`](lists/intel-sources.md).
+`lists/top-sites.txt` is derived from the [Majestic Million](https://majestic.com/reports/majestic-million) (CC BY 3.0) and Cisco Umbrella's Top 1M, by way of the [MISP warning lists](https://github.com/MISP/misp-warninglists), filtered and merged. Remote-access vendors are filtered out with the help of [LOLRMM](https://lolrmm.io/). `lists/dynamic-dns.txt` comes from the MISP warning lists (CC0). `lists/owner-networks.txt` is picked by hand from the owners' published ranges. `lists/intel.json` draws on Spamhaus DROP (c) The Spamhaus Project, abuse.ch, ESET, Volexity, Zscaler and Cisco Talos; their licenses are in [`lists/intel-sources.md`](lists/intel-sources.md).

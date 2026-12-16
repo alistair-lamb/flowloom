@@ -114,6 +114,10 @@ const pk = { flow: new Int32Array(1), ts: new Float64Array(1), len: new Uint32Ar
 const saved = [...S.write({ meta: {}, names: {}, macs: {}, arp: {}, resolved: [], flows: [f], pk }, 'x')].join('\n');
 assert.strictEqual(S.read(new TextEncoder().encode(saved)).flows[0].cert.sha1, CERT);
 
+// old lists say so
+const on = (d) => I.daysOld(list, Date.parse(d));
+assert.deepStrictEqual([on('2026-06-20'), on('2026-07-16'), on('2026-07-17T10:00:00Z'), on('2027-06-01'), on('2026-01-01')], [0, 0, 46, 365, 0]);
+
 // the list that ships
 const real = I.read(fs.readFileSync(require.resolve('../lists/intel.json'), 'utf8'));
 assert.ok(real.networks.length >= 500 && real.addresses.size >= 100 && real.names.size >= 1000);
