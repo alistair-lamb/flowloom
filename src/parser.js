@@ -11,6 +11,7 @@
  *          opens is what a TCP client sent first, 'tls' or 'other';
  *          beats are the times it spoke up after a second of quiet, kept when there are 8 or more;
  *          ja4 is the client's JA4 fingerprint, once its whole ClientHello was seen;
+ *          tlsv and cert are the TLS version the server chose and its certificate (TLS 1.2 and older);
  *          tls is 'full' when the whole ClientHello was seen, 'partial' when only some of it was
  *   pk     per-packet columns (flow index, timestamp, wire length, direction)
  *   names  ip -> [hostnames] learned from DNS answers, TLS SNI and HTTP Host
@@ -20,6 +21,7 @@
 (function (root) {
   'use strict';
   const { readInitial } = root.FlowloomQuic || require('./quic.js');
+  const { readServer } = root.FlowloomCert || require('./cert.js');
   const { ja4 } = root.FlowloomJA4 || require('./ja4.js');
 
   const SERVICE_PORTS = new Set([
@@ -77,6 +79,7 @@
   }
 
   const HELLO_MAX = 5 + 16384;   // one TLS record
+  const CERT_MAX = 32768;        // plenty for a certificate chain
 
   // Collects the first TLS record a client sends, which can span several packets (post-quantum
   // key shares no longer fit in one). Works on sequence numbers, so order and repeats don't matter.
@@ -286,7 +289,7 @@
         s: clientIsSrc ? dst : src, sp: clientIsSrc ? dport : sport,
         first: ts, last: ts, pc: 0, ps: 0, bc: 0, bs: 0,
         syn: false, fin: false, rst: false, synack: false, peek: 0,
-        sni: null, alpn: null, tls: null, ja4: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, isn: -1, opens: null, beats: null, up: 0, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
+        sni: null, alpn: null, tls: null, ja4: null, tlsv: null, cert: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, isn: -1, sisn: -1, server: null, opens: null, beats: null, up: 0, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
       };
       idx = flows.length;
       flows.push(f);
@@ -382,6 +385,19 @@
       return true;
     }
 
+    // The server's side, up to its certificate. tlsv is the version it picked.
+    function peekServer(f, seq, pay, payEnd) {
+      if (!f.server) {
+        const opens = payEnd - pay > 5 && b[pay] === 0x16 && b[pay + 1] === 0x03 && b[pay + 5] === 0x02;
+        if (f.sisn < 0 && !opens) return;
+        f.server = newHello(f.sisn < 0 ? seq : f.sisn, CERT_MAX);
+      }
+      addSegment(f.server, seq, b.subarray(pay, payEnd));
+      const r = readServer(f.server.buf, contiguous(f.server));
+      if (r) { f.tlsv = r.version; f.cert = r.cert; }
+      if (r || f.server.got.length > 60) f.server = false;
+    }
+
     // The same for QUIC, whose hello comes without a record header: one is put in front so parseSNI can read it.
     function peekQuic(f, pay, payEnd) {
       if (f.tls === 'full' || f.peek++ > 12) return;
@@ -415,6 +431,7 @@
       if (proto === 6) {
         if (tcpFlags & 0x02) f.start = true;
         if ((tcpFlags & 0x12) === 0x02) { f.syn = true; if (c2s) f.isn = (seq + 1) >>> 0; }
+        if ((tcpFlags & 0x12) === 0x12 && !c2s) f.sisn = (seq + 1) >>> 0;
         if ((tcpFlags & 0x12) === 0x12) f.synack = true;
         if (tcpFlags & 0x01) f.fin = true;
         if (tcpFlags & 0x04) f.rst = true;
@@ -448,6 +465,8 @@
               f.dns.push({ t: ts, qname: d.qname, qtype: d.qtype, answers: [], rcode: -1, done: false });
             }
           }
+        } else if (proto === 6 && !c2s && f.tls && f.server !== false) {
+          peekServer(f, seq, pay, payEnd);
         } else if (proto === 17 && c2s && f.sp === 443) {
           peekQuic(f, pay, payEnd);
         } else if (proto === 6 && c2s && f.peek < 40) {
@@ -619,7 +638,7 @@
     const resolved = Array.from(names).filter(([, m]) => Array.from(m.values()).includes('dns')).map(([ip]) => ip);
     const macObj = {};
     for (const [ip, m] of macs) macObj[ip] = m;
-    for (const f of flows) { delete f.peek; delete f.hello; delete f.early; delete f.quic; delete f.isn; delete f.up; if (f.beats && f.beats.length < 8) f.beats = null; }
+    for (const f of flows) { delete f.peek; delete f.hello; delete f.early; delete f.quic; delete f.isn; delete f.sisn; delete f.server; delete f.up; if (f.beats && f.beats.length < 8) f.beats = null; }
     meta.l2 = Object.fromEntries(Array.from(l2).sort((x, y) => y[1] - x[1]));
     const arpOut = { requests: arp.requests, replies: arp.replies, gratuitous: arp.gratuitous, probes: arp.probes, hosts: arp.bind.size, conflicts: [] };
     for (const [ip, m] of arp.bind) {
