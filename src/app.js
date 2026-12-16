@@ -807,7 +807,7 @@
     }
     parts.push(LISTS.own ? '<button class="chip" id="ownlist" title="Remove your list">' + esc(LISTS.ownName) + ' (' + fmtInt(LISTS.own.size) + ') ✕</button>'
       : '<button class="chip" id="ownlist" aria-haspopup="true">Add your own list</button>');
-    if (m.unsupported) parts.push('<span class="err">' + fmtInt(m.unsupported) + ' frames could not be decoded</span>');
+    if (m.unsupported) parts.push('<span class="err">' + fmtInt(m.unsupported) + (m.unsupported === 1 ? ' frame' : ' frames') + ' could not be decoded</span>');
     if (m.estimated) parts.push('<span title="These logs hold totals per session, so their bytes are spread evenly over each session\'s life">timeline estimated</span>');
     $('#sub').innerHTML = parts.join('');
   }
