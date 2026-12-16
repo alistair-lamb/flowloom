@@ -28,6 +28,7 @@ amazonaws.com awsstatic.com cloudfront.net azurewebsites.net azureedge.net azure
 r2.dev digitaloceanspaces.com ondigitalocean.app linodeobjects.com backblazeb2.com wasabisys.com vercel.app netlify.app netlify.com firebaseapp.com web.app
 appspot.com run.app fastly.net akamaihd.net b-cdn.net
 blogspot.com wordpress.com tumblr.com weebly.com wix.com wixsite.com squarespace.com medium.com substack.com livejournal.com
+googleusercontent.com sharepoint.com sharepointonline.com onedrive.com 1drv.com
 steamcommunity.com reddit.com twitter.com x.com imgur.com ibb.co archive.org scribd.com slideshare.net issuu.com
 anydesk.com teamviewer.com screenconnect.com logmein.com zoho.com ipinfo.io ip-api.com ipify.org icanhazip.com ifconfig.me checkip.amazonaws.com
 """.split())
