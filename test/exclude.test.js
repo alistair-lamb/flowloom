@@ -1,0 +1,44 @@
+const fs = require('fs');
+const assert = require('assert');
+const X = require('../src/exclude.js');
+
+const L = X.parseList('# mine\nExample.com\n*.cdn.net.\n203.0.113.7\n198.51.100.0/24 # lab\n2001:db8::1\n!docs.example.com\nnot a domain\n999.1.1.1/8\r\n\n');
+assert.deepStrictEqual([[...L.domains], [...L.ips], L.ranges.length, [...L.keep], L.size, L.skipped],
+  [['example.com', 'cdn.net'], ['203.0.113.7', '2001:db8::1'], 1, ['docs.example.com'], 6, 2]);
+
+const ip = '192.0.2.1';
+const ctx = (names, resolved = true) => ({ names: { [ip]: names }, resolved: new Set(resolved ? [ip] : []) });
+const conv = (o) => Object.assign({ c: '10.0.0.5', s: ip }, o);
+const why = (names, o, resolved) => X.match(conv(o), [L], ctx(names, resolved));
+assert.strictEqual(why(['example.com']), 'dns');
+assert.strictEqual(why(['a.b.example.com']), 'dns', 'subdomains');
+assert.strictEqual(why(['notexample.com']), null, 'whole labels only');
+assert.strictEqual(why(['example.com.evil.net']), null);
+assert.strictEqual(why(['docs.example.com']), null, 'exception');
+assert.strictEqual(why(['x.docs.example.com']), null, 'below an exception');
+assert.strictEqual(why(['example.com', 'evil.net']), null, 'every name must be listed');
+assert.strictEqual(why(['example.com'], {}, false), 'claimed');
+assert.strictEqual(why([]), null, 'no name, no match');
+assert.strictEqual(why([], { s: '203.0.113.7' }), 'ip');
+assert.strictEqual(why([], { s: '198.51.100.255' }), 'ip');
+assert.strictEqual(why([], { s: '198.51.101.0' }), null);
+assert.strictEqual(why([], { c: '198.51.100.3' }), 'ip', 'source side too');
+assert.strictEqual(why([], { s: '2001:db8::1' }), 'ip');
+
+// suspicious traffic stays visible
+const verdict = (level, warn) => ({ level, tags: warn ? [{ id: 'x', warn: true }] : [] });
+const hide = (v, resolved) => X.shouldHide(conv(), v, [L], ctx(['example.com'], resolved));
+assert.strictEqual(hide(verdict('low')), true);
+assert.strictEqual(hide(verdict('medium', true)), true, 'a real DNS answer for a listed site');
+assert.strictEqual(hide(verdict('high', true)), false);
+assert.strictEqual(hide(verdict('low'), false), true);
+assert.strictEqual(hide(verdict('low', true), false), false, 'a faked SNI does not buy cover');
+
+// the built-in list
+const S = X.parseList(fs.readFileSync(__dirname + '/../lists/top-sites.txt', 'utf8'));
+const dyn = fs.readFileSync(__dirname + '/../lists/dynamic-dns.txt', 'utf8').split('\n').filter((l) => l && l[0] !== '#');
+assert.strictEqual(S.domains.size, 10000);
+assert.strictEqual(S.skipped, 0);
+assert(S.keep.has('docs.google.com'));
+for (const d of ['github.com', 'dropbox.com', 'discord.com', 'amazonaws.com', 'cloudfront.net', 'workers.dev', ...dyn]) assert(!S.domains.has(d), d + ' must not be hidden');
+console.log('all exclusion list tests passed');

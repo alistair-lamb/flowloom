@@ -100,6 +100,7 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:10px
   <button class="btn icon" id="theme" title="Switch light / dark" aria-label="Switch light or dark theme"></button>
   <button class="btn primary" id="open">Open capture</button>
   <input type="file" id="file" accept=".pcap,.pcapng,.cap,.dmp,application/vnd.tcpdump.pcap" hidden>
+  <input type="file" id="listfile" accept=".txt,.csv,.list,.lst,.conf,text/plain" hidden>
   <div class="menu">
     <button class="btn" id="exportBtn" aria-haspopup="true">Export</button>
     <div class="pop" id="exportPop"></div>
@@ -166,6 +167,7 @@ main{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;min
 #detail .row .m{flex:1;min-width:0}
 #detail .row .m div:first-child{font-family:var(--mono);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #detail .row .m div+div{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#detail .row .m .tags{white-space:normal}
 #detail .row .v{font-variant-numeric:tabular-nums;font-size:12px;color:var(--muted);white-space:nowrap}
 .tag{display:inline-block;font-size:11px;line-height:18px;padding:0 6px;border-radius:9px;background:var(--raise);color:var(--muted);margin:2px 4px 0 0;white-space:nowrap}
 .tag.w{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
@@ -244,7 +246,7 @@ footer{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:stretch
 #toast{position:fixed;left:50%;bottom:134px;transform:translateX(-50%);z-index:70;background:var(--ink);color:var(--bg);padding:9px 14px;border-radius:8px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
 #toast.on{opacity:1}
 </style>
-<div class="ov drop" id="dropOv"><div class="box"><b>Drop to weave</b><p>.pcap or .pcapng — parsed right here in your browser, nothing is uploaded.</p></div></div>
+<div class="ov drop" id="dropOv"><div class="box"><b>Drop to weave</b><p>A .pcap or .pcapng capture, or a .txt list of sites to hide. It all stays in your browser.</p></div></div>
 <div class="ov" id="busyOv"><div class="box"><b id="busyT">Parsing capture</b><p id="busyP">Starting…</p><div class="bar"><i id="busyBar"></i></div></div></div>
 <div id="tip" role="tooltip"></div>
 <div id="toast" role="status"></div>
@@ -256,10 +258,12 @@ footer{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:stretch
 </script>
 <script>
 <!--TRIAGE-->
+<!--EXCLUDE-->
 </script>
 <script id="list-dyndns" type="text/plain">
 <!--DYNDNS-->
 </script>
+<script id="list-sites" type="application/octet-stream"><!--SITES--></script>
 <script id="demo-data" type="application/octet-stream"><!--DEMO--></script>
 <script>
 <!--APP-->

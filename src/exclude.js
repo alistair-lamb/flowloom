@@ -1,0 +1,62 @@
+/* flowloom exclusion list — hides traffic to sites you already know about, without hiding anything suspicious.
+ * Runs in the browser and under Node.
+ * Copyright (c) 2026 Alistair Lamb · MIT License · https://github.com/alistair-lamb/flowloom */
+(function (root) {
+  'use strict';
+  const { inDomains } = root.FlowloomTriage || require('./triage.js');
+
+  const toInt = (ip) => ip.split('.').reduce((a, o) => a * 256 + +o, 0);
+  const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+  const IPV6 = /^(?=.*:.*:)[\da-f:.]+$/i;
+  const DOMAIN = /^([a-z0-9_]([a-z0-9_-]*[a-z0-9_])?\.)+[a-z0-9-]{2,}$/;
+
+  // One entry per line: a domain (its subdomains match too), an IPv4 address or range (10.0.0.0/8), or an IPv6
+  // address. "#" starts a comment. "!" in front means never hide, and wins over everything else.
+  function parseList(text) {
+    const list = { domains: new Set(), ips: new Set(), ranges: [], keep: new Set(), size: 0, skipped: 0 };
+    for (const raw of text.split(/\r?\n/)) {
+      let v = raw.replace(/#.*/, '').trim().toLowerCase();
+      if (!v) continue;
+      const keep = v[0] === '!';
+      v = v.slice(keep ? 1 : 0).replace(/^\*?\./, '').replace(/\.$/, '');
+      const cidr = v.match(/^([\d.]+)\/(\d{1,2})$/);
+      if (cidr && IPV4.test(cidr[1]) && +cidr[2] <= 32 && !keep) {
+        const span = Math.pow(2, 32 - cidr[2]);
+        const lo = Math.floor(toInt(cidr[1]) / span) * span;
+        list.ranges.push([lo, lo + span]);
+      } else if (IPV4.test(v) || IPV6.test(v)) (keep ? list.keep : list.ips).add(v);
+      else if (DOMAIN.test(v)) (keep ? list.keep : list.domains).add(v);
+      else { list.skipped++; continue; }
+      list.size++;
+    }
+    return list;
+  }
+
+  function ipListed(ip, list) {
+    if (list.ips.has(ip)) return true;
+    if (!list.ranges.length || !IPV4.test(ip)) return false;
+    const n = toInt(ip);
+    return list.ranges.some(([lo, hi]) => n >= lo && n < hi);
+  }
+
+  // Why a conversation may be hidden: 'ip', 'dns' (every name of the address is listed and one came from DNS),
+  // 'claimed' (the names only came from the client's own SNI or Host header, which it can fake), or null.
+  function match(c, lists, ctx) {
+    const names = ctx.names[c.s] || [];
+    if (lists.some((l) => l.keep.size && (l.keep.has(c.s) || names.some((n) => inDomains(n, l.keep))))) return null;
+    if (lists.some((l) => ipListed(c.s, l) || ipListed(c.c, l))) return 'ip';
+    if (!names.length || !names.every((n) => lists.some((l) => inDomains(n, l.domains)))) return null;
+    return ctx.resolved.has(c.s) ? 'dns' : 'claimed';
+  }
+
+  // Suspicious traffic is never hidden: not when it scores high, and not on a claimed name if any warning tag is set.
+  function shouldHide(c, verdict, lists, ctx) {
+    if (verdict.level === 'high') return false;
+    const why = match(c, lists, ctx);
+    return !!why && !(why === 'claimed' && verdict.tags.some((t) => t.warn));
+  }
+
+  const api = { parseList, match, shouldHide };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  root.FlowloomExclude = api;
+})(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);

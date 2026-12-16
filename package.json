@@ -7,7 +7,7 @@
   "scripts": {
     "build": "node build.mjs",
     "build:nodemo": "node build.mjs --no-demo",
-    "test": "node test/parser.test.js && node test/hello.test.js && node test/triage.test.js",
+    "test": "node test/parser.test.js && node test/hello.test.js && node test/triage.test.js && node test/exclude.test.js",
     "demo": "python3 tools/make_demo.py demo/demo.pcap test/demo.pcapng"
   },
   "devDependencies": {
