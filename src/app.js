@@ -170,10 +170,29 @@
     S.win = null; S.sel = null; S.extra = { s: 0, v: 0, d: 0 };
     // one source host means every band would share a colour: colour by service instead
     S.colorBy = new Set(flows.map((f) => f.c)).size <= 1 ? 'svc' : 'src';
-    $('#colorby').querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.v === S.colorBy)));
+    setChoice('colorBy', S.colorBy);
+    applyView();
     renderSub();
     render({ anim: 0, timeline: true });
     setDetail(null);
+  }
+
+  // ------------------------------------------------------------ view links
+  // A link's view goes on the demo, then on the first capture opened after it: the one it was made for.
+  let linked = FlowloomViewLink.decode(location.hash), linkedUses = 2;
+  function applyView() {
+    if (!linked || linkedUses-- <= 0) return;
+    const v = linked;
+    qEl.value = S.query = v.query || '';
+    for (const k of ['metric', 'scale', 'colorBy']) if (v[k]) setChoice(k, v[k]);
+    S.hideGroup = !!v.hideGroup;
+    S.hideList = !!v.hideList;
+    if (v.win && D.t0 + v.win[0] < D.t1) S.win = [D.t0 + v.win[0], Math.min(D.t1, D.t0 + v.win[1])];
+  }
+  function viewLink() {
+    const here = /^https?:$/.test(location.protocol) && !IN_FRAME;
+    return (here ? location.origin + location.pathname : 'https://alistair-lamb.github.io/flowloom/dist/flowloom.html') + '#' +
+      FlowloomViewLink.encode({ ...S, win: S.win && S.win.map((x) => x - D.t0) });
   }
 
   // ------------------------------------------------------------ exclusion lists
@@ -1145,12 +1164,15 @@
   $('#qhelp').addEventListener('click', () => select({ type: 'help' }));
 
   // segmented controls
+  function setChoice(key, v) {
+    S[key] = v;
+    $('#' + key.toLowerCase()).querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.v === v)));
+  }
   for (const [id, key] of [['#metric', 'metric'], ['#scale', 'scale'], ['#colorby', 'colorBy']]) {
     $(id).addEventListener('click', (e) => {
       const b = e.target.closest('button');
       if (!b) return;
-      S[key] = b.dataset.v;
-      $(id).querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      setChoice(key, b.dataset.v);
       render({ timeline: key === 'scale' });
     });
   }
@@ -1308,6 +1330,7 @@
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
   function svgString() {
+    render({ anim: 0, keepDetail: true });   // settle first: halfway through an animation the picture is a jumble
     const src = $('#sk');
     const clone = src.cloneNode(true);
     const a = src.querySelectorAll('*'), b = clone.querySelectorAll('*');
@@ -1322,17 +1345,36 @@
     clone.insertBefore(bg, clone.firstChild);
     return new XMLSerializer().serializeToString(clone);
   }
+  async function pngBlob() {   // twice the size on screen, so it stays sharp in a report
+    const box = $('#sk').getBoundingClientRect();
+    const img = new Image();
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgString());
+    await img.decode();
+    const k = Math.min(2, 16000 / Math.max(box.width, box.height));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(box.width * k); cv.height = Math.round(box.height * k);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    return new Promise((res, rej) => cv.toBlob((b) => (b ? res(b) : rej(new Error('empty image'))), 'image/png'));
+  }
   const pop = $('#exportPop');
-  pop.innerHTML = (IN_FRAME ? '' : '<button data-x="json">Download view as JSON</button><button data-x="svg">Download diagram as SVG</button>') +
-    '<button data-x="copy">Copy view as JSON</button><button data-x="copysvg">Copy diagram as SVG</button>';
+  pop.innerHTML = '<button data-x="link" title="Holds your filter and view settings. Nothing from the capture.">Copy link to this view</button>' +
+    (IN_FRAME ? '' : '<button data-x="png">Download diagram as PNG</button><button data-x="svg">Download diagram as SVG</button><button data-x="json">Download view as JSON</button>') +
+    '<button data-x="copypng">Copy diagram as PNG</button><button data-x="copysvg">Copy diagram as SVG</button><button data-x="copy">Copy view as JSON</button>';
   $('#exportBtn').addEventListener('click', (e) => { e.stopPropagation(); pop.classList.toggle('on'); });
   document.addEventListener('click', () => pop.classList.remove('on'));
-  pop.addEventListener('click', (e) => {
+  pop.addEventListener('click', async (e) => {
     const x = e.target.dataset.x;
     if (!x || !D) return;
     const base = D.name.replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_');
     if (x === 'json') download(base + '.flowloom.json', 'application/json', JSON.stringify(viewJSON(), null, 2));
     if (x === 'svg') download(base + '.svg', 'image/svg+xml', svgString());
+    if (x === 'link') copyText(viewLink(), S.query ? 'Link copied. It includes your filter text' : 'Link copied');
+    if (x === 'png' || x === 'copypng') {
+      try {
+        if (x === 'png') download(base + '.png', 'image/png', await pngBlob());
+        else { await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob() })]); toast('Diagram copied as PNG'); }
+      } catch (err) { toast('Could not make the image in this browser; try SVG'); }
+    }
     if (x === 'copy') copyText(JSON.stringify(viewJSON(), null, 2), 'View copied as JSON');
     if (x === 'copysvg') copyText(svgString(), 'Diagram copied as SVG');
   });

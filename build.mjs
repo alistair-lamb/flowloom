@@ -28,6 +28,7 @@ html = html
   .replace('<!--PARSER-->', () => safe(r('./src/parser.js')))
   .replace('<!--TRIAGE-->', () => safe(r('./src/triage.js')))
   .replace('<!--EXCLUDE-->', () => safe(r('./src/exclude.js')))
+  .replace('<!--VIEWLINK-->', () => safe(r('./src/viewlink.js')))
   .replace('<!--SITES-->', () => gzipSync(r('./lists/top-sites.txt'), { level: 9 }).toString('base64'))
   .replace('<!--NETWORKS-->', () => r('./lists/owner-networks.txt').trim())
   .replace('<!--DYNDNS-->', () => r('./lists/dynamic-dns.txt').trim())
