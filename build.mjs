@@ -22,6 +22,7 @@ const demo = withDemo ? gzipSync(readFileSync(new URL('./demo/demo.pcap', import
 html = html
   .replace('<!--D3-->', () => '<script>' + safe(vendor('d3/dist/d3.min.js')) + '</script>')
   .replace('<!--SANKEY-->', () => '<script>' + safe(vendor('d3-sankey/dist/d3-sankey.min.js')) + '</script>')
+  .replace('<!--QUIC-->', () => safe(r('./src/quic.js')))
   .replace('<!--PARSER-->', () => safe(r('./src/parser.js')))
   .replace('<!--TRIAGE-->', () => safe(r('./src/triage.js')))
   .replace('<!--EXCLUDE-->', () => safe(r('./src/exclude.js')))

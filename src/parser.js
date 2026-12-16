@@ -7,6 +7,7 @@
  * Output:
  *   meta   capture summary
  *   flows  one record per transport session (TCP connection, UDP/other exchange);
+ *          start is true if its beginning was captured (a SYN or a QUIC Initial);
  *          tls is 'full' when the whole ClientHello was seen, 'partial' when only some of it was
  *   pk     per-packet columns (flow index, timestamp, wire length, direction)
  *   names  ip -> [hostnames] learned from DNS answers, TLS SNI and HTTP Host
@@ -15,6 +16,7 @@
  */
 (function (root) {
   'use strict';
+  const { readInitial } = root.FlowloomQuic || require('./quic.js');
 
   const SERVICE_PORTS = new Set([
     20, 21, 22, 23, 25, 53, 67, 68, 69, 80, 81, 88, 110, 111, 119, 123, 135, 137, 138, 139,
@@ -280,7 +282,7 @@
         s: clientIsSrc ? dst : src, sp: clientIsSrc ? dport : sport,
         first: ts, last: ts, pc: 0, ps: 0, bc: 0, bs: 0,
         syn: false, fin: false, rst: false, synack: false, peek: 0,
-        sni: null, alpn: null, tls: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null,
+        sni: null, alpn: null, tls: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
       };
       idx = flows.length;
       flows.push(f);
@@ -376,6 +378,29 @@
       return true;
     }
 
+    // The same for QUIC, whose hello comes without a record header: one is put in front so parseSNI can read it.
+    function peekQuic(f, pay, payEnd) {
+      if (f.tls === 'full' || f.peek++ > 12) return;
+      if (!f.quic) f.quic = { keys: null, hello: newHello(0, HELLO_MAX) };
+      const frames = readInitial(b, pay, payEnd, f.quic);
+      if (!frames) return;
+      f.start = true;
+      f.tls = 'partial';
+      const h = f.quic.hello;
+      for (const [at, x] of frames) addSegment(h, 5 + at, x);   // Chrome cuts these up and shuffles them
+      h.buf.set([0x16, 3, 1]);
+      h.got.push([0, 5]);
+      const have = contiguous(h);
+      if (have < 9 || h.buf[5] !== 1) return;
+      const need = 9 + ((h.buf[6] << 16) | (h.buf[7] << 8) | h.buf[8]);
+      const t = parseSNI(h.buf, 0, Math.min(have, need));
+      if (t) {
+        if (t.sni && !f.sni) { f.sni = t.sni; learnName(f.s, t.sni, 'sni'); }
+        if (t.alpn) f.alpn = t.alpn;
+      }
+      if (have >= need) { f.tls = 'full'; f.quic = null; }
+    }
+
     function account(proto, src, sport, dst, dport, ts, origLen, tcpFlags, pay, payEnd, icmpType, seq) {
       const idx = getFlow(proto, src, sport, dst, dport, ts, tcpFlags);
       const f = flows[idx];
@@ -384,6 +409,7 @@
       if (ts > f.last) f.last = ts;
       if (c2s) { f.pc++; f.bc += origLen; if (frameGroup) f.mcast = true; } else { f.ps++; f.bs += origLen; }
       if (proto === 6) {
+        if (tcpFlags & 0x02) f.start = true;
         if ((tcpFlags & 0x12) === 0x02) f.syn = true;
         if ((tcpFlags & 0x12) === 0x12) f.synack = true;
         if (tcpFlags & 0x01) f.fin = true;
@@ -409,6 +435,8 @@
               f.dns.push({ t: ts, qname: d.qname, qtype: d.qtype, answers: [], rcode: -1, done: false });
             }
           }
+        } else if (proto === 17 && c2s && f.sp === 443) {
+          peekQuic(f, pay, payEnd);
         } else if (proto === 6 && c2s && f.peek < 40) {
           f.peek++;
           if (peekHello(f, seq, pay, payEnd)) { /* part of a ClientHello */ } else {
@@ -578,7 +606,7 @@
     const resolved = Array.from(names).filter(([, m]) => Array.from(m.values()).includes('dns')).map(([ip]) => ip);
     const macObj = {};
     for (const [ip, m] of macs) macObj[ip] = m;
-    for (const f of flows) { delete f.peek; delete f.hello; delete f.early; }
+    for (const f of flows) { delete f.peek; delete f.hello; delete f.early; delete f.quic; }
     meta.l2 = Object.fromEntries(Array.from(l2).sort((x, y) => y[1] - x[1]));
     const arpOut = { requests: arp.requests, replies: arp.replies, gratuitous: arp.gratuitous, probes: arp.probes, hosts: arp.bind.size, conflicts: [] };
     for (const [ip, m] of arp.bind) {

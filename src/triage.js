@@ -68,10 +68,12 @@
 
   function convKey(f) { return f.c + '|' + f.s + '|' + f.svc; }
 
-  // A public address contacted without resolving a name first. Says nothing if the capture holds no DNS at all.
+  // A public address contacted without resolving a name first. Says nothing if the capture holds no DNS at all,
+  // if the connection was already open when the capture began (its lookup would have come before), or if only part
+  // of its ClientHello was captured (the name may be in the rest).
   function noDns(c, ctx) {
     return ctx.dnsSeen && (c.proto === 6 || c.proto === 17) && !isPrivate(c.s) && !c.grp && !ctx.names[c.s] &&
-      c.sp !== 53 && c.sp !== 123 && !c.flows.some((f) => f.sni);
+      c.sp !== 53 && c.sp !== 123 && !c.flows.some((f) => f.sni) && c.flows.some((f) => f.start) && !c.flows.some((f) => f.tls === 'partial');
   }
 
   const SMALL = 50e3;   // a check-in moves little data; video players also fetch on a loose rhythm, but in big pieces
