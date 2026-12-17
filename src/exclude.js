@@ -52,8 +52,9 @@
   }
 
   // Suspicious traffic is never hidden: not when it scores high, and not on weak evidence if any warning tag is set.
+  // A well-known site with a self-signed certificate may be someone in the middle, so that always shows too.
   function shouldHide(c, verdict, lists, ctx) {
-    if (verdict.level === 'high') return false;
+    if (verdict.level === 'high' || verdict.tags.some((t) => t.id === 'self-signed')) return false;
     const why = match(c, lists, ctx);
     return !!why && !((why === 'claimed' || why === 'owner') && verdict.tags.some((t) => t.warn));
   }

@@ -44,6 +44,8 @@ assert.strictEqual(hide(verdict('high', true)), false);
 assert.strictEqual(hide(verdict('low'), false), true);
 assert.strictEqual(hide(verdict('low', true), false), false, 'a faked SNI does not buy cover');
 
+assert.strictEqual(hide({ level: 'low', tags: [{ id: 'self-signed', warn: true }] }), false, 'a listed site with a self-signed certificate');
+
 // the built-in list
 const S = X.parseList(fs.readFileSync(__dirname + '/../lists/top-sites.txt', 'utf8'));
 const dyn = fs.readFileSync(__dirname + '/../lists/dynamic-dns.txt', 'utf8').split('\n').filter((l) => l && l[0] !== '#');

@@ -6,7 +6,7 @@
 
   // What each tag adds to a conversation's score. No single tag reaches 60 ("high"): it takes signals stacking up.
   const POINTS = {
-    'no-dns': 40, periodic: 25, 'plain-443': 25, jittered: 20, heartbeat: 20, 'no-sni': 20, 'dyn-dns': 20, 'tls-port': 15, upload: 15, 'same-size': 10, http: 10,
+    'no-dns': 40, periodic: 25, 'plain-443': 25, 'self-signed': 25, 'long-cert': 25, jittered: 20, heartbeat: 20, 'no-sni': 20, 'dyn-dns': 20, 'tls-port': 15, upload: 15, 'same-size': 10, http: 10,
   };
   const HIGH = 60, MEDIUM = 40;
 
@@ -46,6 +46,9 @@
     if (starts.length >= 8 && spread <= 0.28 && near.length / gaps.length >= 0.8) return { steady: false, med, within: near.length, of: gaps.length, jitter: null, spread };
     return null;
   }
+
+  // Public authorities have never been allowed to issue for much over five years, and since 2020 not over 398 days.
+  const LONGEST = 1900 * 86400;
 
   // A timer ticking inside one connection, possibly with other traffic in between. Looks for the longest run of beats
   // a fixed step apart, then asks how likely that run would be if the same beats fell at random.
@@ -135,6 +138,8 @@
     if (periodic && !c.grp) tags.push({ id: periodic.steady ? 'periodic' : 'jittered', warn: true });   // broadcast and multicast are periodic by design
     if (noDns(c, ctx)) tags.push({ id: 'no-dns', warn: true });
     if (!c.grp && !isPrivate(c.s)) {
+      const cert = c.flows.map((f) => f.cert).find((x) => x && (x.self || x.to - x.from > LONGEST));
+      if (cert) tags.push({ id: cert.self ? 'self-signed' : 'long-cert', warn: true });
       const tls = c.flows.filter((f) => f.tls);
       // only a complete hello proves the name is missing rather than cut off
       if (tls.some((f) => f.tls === 'full') && !tls.some((f) => f.sni) && !MAIL_PORTS.has(c.sp)) tags.push({ id: 'no-sni', warn: true });

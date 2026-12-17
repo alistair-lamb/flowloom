@@ -209,7 +209,7 @@
     ['src', 'source (client) IP, CIDR or glob'], ['dst', 'destination (server) IP or name'], ['ip', 'either side'],
     ['sport', 'source port'], ['dport', 'destination port, range or list'], ['port', 'either port'],
     ['svc', 'service, e.g. 443/tcp'], ['proto', 'tcp, udp, icmp…'], ['host', 'DNS name, SNI or HTTP Host'],
-    ['sni', 'TLS server name'], ['ja4', 'TLS client fingerprint'], ['method', 'HTTP method'], ['uri', 'HTTP path'], ['ua', 'HTTP user agent'],
+    ['sni', 'TLS server name'], ['ja4', 'TLS client fingerprint'], ['cert', 'certificate subject, issuer, name or SHA-256'], ['method', 'HTTP method'], ['uri', 'HTTP path'], ['ua', 'HTTP user agent'],
     ['bytes>', 'conversation bytes, e.g. bytes>1M'], ['sent>', 'bytes sent by source'], ['recv>', 'bytes received'],
     ['packets>', 'conversation packets'], ['sessions>', 'sessions in conversation'],
     ['score>', 'triage score, 0 to 100'], ['tag', 'triage tag, e.g. tag:periodic'],
@@ -310,6 +310,7 @@
           }
           case 'host': { const t = textMatcher(v); m = (f) => t(f.name) || t(f.sni) || (!!f.http && f.http.some((h) => t(h.host))) || (!!D.names[f.s] && D.names[f.s].some(t)); break; }
           case 'sni': { const t = textMatcher(v); m = (f) => t(f.sni); break; }
+          case 'cert': { const t = textMatcher(v); m = (f) => !!f.cert && [f.cert.subject, f.cert.issuer, f.cert.sha256, ...f.cert.names].some(t); break; }
           case 'ja4': { const t = v.includes('*') ? textMatcher(v) : ((lv) => (s) => !!s && s.startsWith(lv))(v.toLowerCase()); m = (f) => t(f.ja4); break; }
           case 'method': { const lv = v.toUpperCase(); m = (f) => !!f.http && f.http.some((h) => h.method === lv); break; }
           case 'uri': { const t = textMatcher(v); m = (f) => !!f.http && f.http.some((h) => t(h.uri)); break; }
@@ -783,6 +784,8 @@
     'no-dns': () => 'no DNS lookup',
     heartbeat: (t) => 'checks in every ~' + fmtDur(t.beat.med),
     'plain-443': () => 'not TLS on port 443',
+    'self-signed': () => 'self-signed certificate',
+    'long-cert': () => 'certificate valid for years',
     'no-sni': () => 'TLS, no SNI',
     'tls-port': () => 'TLS on an unusual port',
     'dyn-dns': () => 'dynamic DNS or tunnel',
@@ -800,6 +803,8 @@
     'no-dns': 'The address was contacted without looking up a name first.',
     heartbeat: 'A timer is ticking inside one open connection.',
     'plain-443': 'Port 443 is for encrypted web traffic, and this isn\'t.',
+    'self-signed': 'The server vouches for itself. Normal on a home router, rare on the internet.',
+    'long-cert': 'Longer than any public certificate authority may issue, so a private one made it.',
     'no-sni': 'The client never said which site it wanted. Browsers almost always do.',
     'tls-port': 'Encrypted traffic on a port that rarely carries it.',
     'dyn-dns': 'Anyone can point a free hostname here at their own machine.',
@@ -930,6 +935,12 @@
     return h;
   }
 
+  const TLS_NAME = { 0x0300: 'SSL 3.0', 0x0301: 'TLS 1.0', 0x0302: 'TLS 1.1', 0x0303: 'TLS 1.2', 0x0304: 'TLS 1.3' };
+  const fmtDay = (s) => new Date(s * 1000).toISOString().slice(0, 10);
+  function certLife(x) {
+    const days = Math.round((x.to - x.from) / 86400);
+    return days < 800 ? fmtInt(days) + ' days' : fmtInt(Math.round(days / 365.25)) + ' years';
+  }
   function ja4Note(id) {
     const to = new Set(D.flows.filter((f) => f.ja4 === id).map((f) => f.s)).size;
     return '<span class="note">' + (to === 1 ? 'only used for this destination' : 'used for ' + fmtInt(to) + ' destinations') + '</span>';
@@ -973,6 +984,16 @@
       '<dt>First seen</dt><dd>' + fmtStamp(new Date(c.first * 1000)) + '</dd>' +
       '<dt>Last seen</dt><dd>' + fmtStamp(new Date(c.last * 1000)) + '</dd>' +
       '<dt>Span</dt><dd>' + fmtDur(c.last - c.first) + '</dd></dl>';
+    const certs = Array.from(new Map(fl.filter((f) => f.cert).map((f) => [f.cert.sha256, f.cert])).values());
+    const tlsv = Array.from(new Set(fl.map((f) => f.tlsv).filter(Boolean))).map((v) => TLS_NAME[v] || v.toString(16)).join(', ');
+    if (certs.length || tlsv) {
+      h += '<h3>Server certificate</h3>';
+      h += certs.slice(0, 3).map((x) => '<dl class="kv"><dt>Subject</dt><dd>' + esc(x.subject || '(empty)') + '</dd><dt>Issuer</dt><dd>' + (x.self ? 'itself (self-signed)' : esc(x.issuer || '(empty)')) + '</dd>' +
+        (x.from !== null && x.to !== null ? '<dt>Valid</dt><dd>' + fmtDay(x.from) + ' to ' + fmtDay(x.to) + ' (' + certLife(x) + ')</dd>' : '') +
+        (x.names.length ? '<dt>Names</dt><dd>' + x.names.slice(0, 6).map(esc).join('<br>') + (x.names.length > 6 ? '<br>and ' + (x.names.length - 6) + ' more' : '') + '</dd>' : '') +
+        '<dt>SHA-256</dt><dd class="mono">' + x.sha256 + '</dd></dl>').join('');
+      if (tlsv) h += '<p class="note">' + tlsv + (certs.length ? '' : fl.some((f) => f.tlsv >= 0x0304) ? '. TLS 1.3 encrypts the certificate, so it can\'t be read.' : '. No certificate seen, most likely a resumed session.') + '</p>';
+    }
     if (http.length) {
       h += '<h3>HTTP requests</h3><div class="scroll"><table><tr><th>Time</th><th>Method</th><th>Host + path</th></tr>' +
         http.slice(0, 50).map((r) => '<tr><td>' + fmtClock(new Date(r.t * 1000)) + '</td><td>' + esc(r.method) + '</td><td class="wrap">' + esc((r.host || '') + r.uri) + '</td></tr>').join('') + '</table></div>';
@@ -997,7 +1018,7 @@
       '<p>Type <code>field:value</code> pairs. Different fields must all match; repeating a field means either value. Put <code>!</code> in front to exclude.</p>' +
       '<p><code>src:192.168.1.42</code> <code>src:192.168.1.0/24</code> <code>dst:*.github.com</code></p>' +
       '<p><code>dport:443</code> <code>dport:8000-9000</code> <code>port:53,853</code> <code>svc:443/udp</code> <code>svc:https</code></p>' +
-      '<p><code>host:*google*</code> <code>sni:api.github.com</code> <code>method:POST</code> <code>uri:*firmware*</code> <code>ja4:t13d1516h2</code></p>' +
+      '<p><code>host:*google*</code> <code>sni:api.github.com</code> <code>method:POST</code> <code>uri:*firmware*</code> <code>ja4:t13d1516h2</code> <code>cert:*AsyncRAT*</code></p>' +
       '<p><code>proto:udp</code> <code>!proto:icmp</code> <code>!dst:239.255.255.250</code></p>' +
       '<p>Size tests work on whole conversations: <code>bytes&gt;1M</code> <code>sent&gt;500k</code> <code>sessions&gt;=10</code></p>' +
       '<p>So do scores and tags: <code>score&gt;=60</code> <code>tag:periodic</code> <code>!tag:http</code>. Tags: ' + Object.keys(FlowloomTriage.POINTS).map((x) => '<code>' + x + '</code>').join(' ') + '</p>' +
@@ -1254,6 +1275,8 @@
       sessions: c.n, bytes_sent: c.bc, bytes_received: c.bs, packets_sent: c.pc, packets_received: c.ps,
       first_seen: new Date(c.first * 1000).toISOString(), last_seen: new Date(c.last * 1000).toISOString(),
       tls_sni: Array.from(new Set(fl.map((f) => f.sni).filter(Boolean))),
+      certificates: Array.from(new Map(fl.filter((f) => f.cert).map((f) => [f.cert.sha256, f.cert])).values())
+        .map((x) => ({ subject: x.subject, issuer: x.issuer, self_signed: x.self, not_before: x.from && new Date(x.from * 1000).toISOString(), not_after: x.to && new Date(x.to * 1000).toISOString(), names: x.names, sha256: x.sha256 })),
       ja4: Array.from(new Set(fl.map((f) => f.ja4).filter(Boolean))),
       http: fl.flatMap((f) => (f.http || []).map((h) => ({ method: h.method, host: h.host, uri: h.uri }))),
       periodic_interval_s: t.periodic ? +t.periodic.med.toFixed(2) : null,
