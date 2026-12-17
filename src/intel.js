@@ -203,7 +203,14 @@
     return out;
   }
 
-  const api = { KEY, WINDOW, SHARED, ranges, inRanges, keyOf, keysFor, read, readFeed, looksLikeFeed, records, csv, check };
+  // Whole days since the list was made, once it's old enough to be missing the servers in use now; otherwise 0.
+  const OLD = 45;
+  function daysOld(list, now) {
+    const days = Math.floor(((now || Date.now()) / 1000 - dayOf(list.updated)) / DAY);
+    return days > OLD ? days : 0;
+  }
+
+  const api = { daysOld, KEY, WINDOW, SHARED, ranges, inRanges, keyOf, keysFor, read, readFeed, looksLikeFeed, records, csv, check };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.FlowloomIntel = api;
 })(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);

@@ -105,6 +105,8 @@ try {
     console.log(`${String(c.t.score).padStart(4)}  ${c.f.c} -> ${c.f.s}${name ? ' (' + clean(name) + ')' : ''} ${c.f.svc}  ${c.n} session${c.n === 1 ? '' : 's'}, ${bytes(c.b)}\n      ${c.t.tags.map((t) => t.id).join(', ')}`);
     for (const { hit: h } of c.t.tags) if (h) console.log(`      ${h.what} ${clean(h.value)}: ${clean(h.label)}, ${h.first}${h.last === h.first ? '' : ' to ' + h.last} (${clean(h.source)})`);
   }
+  const old = Intel.daysOld(intel[intel.length - 1]);
+  if (old) process.stderr.write(`\nThe threat intel is ${old} days old. Get the newest with: git pull, or --intel with intel.json from the intel branch on GitHub\n`);
   for (const c of r.arp.conflicts) console.log(`\nARP: ${c.ip} is claimed by ${c.macs.length} MAC addresses: ${c.macs.map((m) => m.mac).join(', ')}`);
 
   if (args.values.out) {

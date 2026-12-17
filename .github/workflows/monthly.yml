@@ -1,0 +1,46 @@
+# On the 1st: refreshes every built-in list, rebuilds the page, runs the tests and opens one pull request.
+# Nothing changes until that pull request is merged, and merging it publishes a release (release.yml).
+# Needs Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests".
+name: Monthly update
+on:
+  schedule:
+    - cron: '37 14 1 * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+concurrency: monthly
+jobs:
+  update:
+    if: github.repository == 'alistair-lamb/flowloom'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Rebuild
+        run: |
+          git clone --quiet --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" flowloom
+          flowloom/tools/update_lists.sh "$PWD/work" "$PWD/changes.md"
+      - name: Open the pull request
+        run: |
+          {
+            echo 'Skim the added sites: traffic to them gets hidden, so none should let strangers host files or run servers.'
+            echo
+            echo 'To leave one out, add it to `ABUSED` in `tools/make_sitelist.py` on main and run this job again.'
+            echo 'Merging this publishes the release.'
+            echo
+            cat changes.md
+          } > body.md
+          cd flowloom
+          version=$(node -p 'require("./package.json").version')
+          git checkout --quiet -b monthly-update
+          git add lists dist package.json package-lock.json
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit --quiet -m "Monthly list update, v$version"
+          git push --quiet --force "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" monthly-update
+          open=$(gh pr list --head monthly-update --state open --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$open" -f title="Monthly list update, v$version" -F body=@../body.md
+          else
+            gh pr create --base main --head monthly-update --title "Monthly list update, v$version" --body-file ../body.md
+          fi
