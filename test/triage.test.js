@@ -4,7 +4,7 @@ const P = require('../src/parser.js');
 const T = require('../src/triage.js');
 
 // a minimal session, as the viewer hands them to triage
-const flow = (o) => Object.assign({ c: '10.0.0.5', s: '203.0.113.9', sp: 443, proto: 6, svc: '443/tcp', grp: false, first: 0, bc: 500, bs: 500, sni: null, http: null }, o);
+const flow = (o) => Object.assign({ c: '10.0.0.5', s: '203.0.113.9', sp: 443, proto: 6, svc: '443/tcp', grp: false, first: 0, bc: 500, bs: 500, start: true, sni: null, http: null }, o);
 const every = (gap, n, o) => Array.from({ length: n }, (_, i) => flow(Object.assign({ first: i * gap, bc: 300 * (i + 1) }, o)));   // growing sizes, so only timing counts
 const ids = (flows, ctx) => {
   const r = T.analyze(flows, Object.assign({ names: {}, dnsSeen: true }, ctx));
@@ -41,6 +41,8 @@ assert.deepStrictEqual(ids([0, 7, 90, 95, 300].map((first) => flow({ first, bc: 
 assert.deepStrictEqual(ids([flow()]), ['no-dns']);
 assert.deepStrictEqual(ids([flow()], named), []);
 assert.deepStrictEqual(ids([flow()], { dnsSeen: false }), [], 'no DNS in the capture proves nothing');
+assert.deepStrictEqual(ids([flow({ start: false })]), [], 'already open when the capture began');
+assert.deepStrictEqual(ids([flow({ start: false }), flow()]), ['no-dns'], 'a later session was seen from the start');
 assert.deepStrictEqual(ids([flow({ sni: 'example.com' })]), []);
 assert.deepStrictEqual(ids([flow({ s: '192.168.1.9' })]), [], 'private address');
 assert.deepStrictEqual(ids([flow({ sp: 53, svc: '53/udp', proto: 17 })]), [], 'DNS itself');
@@ -49,6 +51,7 @@ assert.deepStrictEqual(ids([flow({ proto: 1, svc: 'icmp' })]), [], 'ICMP');
 // TLS without a server name
 assert.deepStrictEqual(ids([flow({ tls: 'full' })], named), ['no-sni']);
 assert.deepStrictEqual(ids([flow({ tls: 'partial' })], named), [], 'an incomplete hello proves nothing');
+assert.deepStrictEqual(ids([flow({ tls: 'partial' })]), [], 'not even that the name was missing');
 assert.deepStrictEqual(ids([flow({ tls: 'full' }), flow({ tls: 'full', sni: 'example.com' })], named), []);
 assert.deepStrictEqual(ids([flow({ tls: 'full', sp: 587, svc: '587/tcp' })], named), [], 'mail servers often skip it');
 assert.deepStrictEqual(ids([flow({ tls: 'full', s: '10.0.0.9', sp: 4782 })]), [], 'private address');
