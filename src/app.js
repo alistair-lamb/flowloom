@@ -49,7 +49,8 @@
 
   // ------------------------------------------------------------ state
   let D = null;
-  const S = { metric: 'bytes', scale: 'sqrt', colorBy: 'src', query: '', win: null, extra: { s: 0, v: 0, d: 0 }, sel: null, hover: null, playing: false, hideGroup: false };
+  const S = { metric: 'bytes', scale: 'sqrt', colorBy: 'src', query: '', win: null, extra: { s: 0, v: 0, d: 0 }, sel: null, hover: null, playing: false, hideGroup: false, hideList: false };
+  const LISTS = { builtin: null, own: null, ownName: '' };   // what "Hide popular sites" works from
   let VIEW = null;  // last computed view: { convs, convMap, graph, mask }
 
   // ------------------------------------------------------------ loading
@@ -147,7 +148,7 @@
       for (const h of [f.name, f.sni, ...(f.http || []).map((x) => x.host)]) if (h) hostNames.set(h, (hostNames.get(h) || 0) + f.bc + f.bs);
     }
     D = {
-      name, meta: r.meta, flows, names, triage: FlowloomTriage.analyze(flows, { names, dnsSeen: r.meta.dnsSeen, dynDns: DYN_DNS }), macs: r.macs, arp: r.arp, groupIPs, pk: r.pk, order, tsAt, n,
+      name, meta: r.meta, flows, names, resolved: new Set(r.resolved), listed: 0, triage: FlowloomTriage.analyze(flows, { names, dnsSeen: r.meta.dnsSeen, dynDns: DYN_DNS }), macs: r.macs, arp: r.arp, groupIPs, pk: r.pk, order, tsAt, n,
       t0: r.meta.start, t1: r.meta.end,
       colSrc: rank((f) => f.c), colSvc: rank((f) => f.svc),
       sugg: {
@@ -164,6 +165,7 @@
     D.sugg.ip = D.sugg.src.concat(D.sugg.dst).slice(0, 60);
     D.sugg.sni = D.sugg.host;
     D.sugg.port = D.sugg.dport;
+    applyLists();
     S.win = null; S.sel = null; S.extra = { s: 0, v: 0, d: 0 };
     // one source host means every band would share a colour: colour by service instead
     S.colorBy = new Set(flows.map((f) => f.c)).size <= 1 ? 'svc' : 'src';
@@ -171,6 +173,33 @@
     renderSub();
     render({ anim: 0, timeline: true });
     setDetail(null);
+  }
+
+  // ------------------------------------------------------------ exclusion lists
+  function applyLists() {
+    if (!D) return;
+    const lists = [LISTS.builtin, LISTS.own].filter(Boolean);
+    const hidden = new Map();
+    for (const f of D.flows) {
+      const key = convKey(f);
+      if (!hidden.has(key)) hidden.set(key, !f.grp && FlowloomExclude.shouldHide(f, D.triage.get(key), lists, D));
+      f.listed = hidden.get(key);
+    }
+    D.listed = Array.from(hidden.values()).filter(Boolean).length;
+  }
+  async function loadOwnList(file) {
+    if (file.size > 20e6) { toast('That list is too big (20 MB at most)'); return; }
+    const list = FlowloomExclude.parseList(await file.text());
+    if (!list.size) { toast('No domains or IP addresses found in ' + file.name, 5000); return; }
+    LISTS.own = list; LISTS.ownName = file.name;
+    S.hideList = true;
+    refreshLists();
+    toast(fmtInt(list.size) + (list.size === 1 ? ' entry' : ' entries') + ' from ' + file.name + (list.skipped ? ', ' + fmtInt(list.skipped) + (list.skipped === 1 ? ' line' : ' lines') + ' skipped' : ''), 5000);
+  }
+  function refreshLists() {
+    applyLists();
+    S.extra = { s: 0, v: 0, d: 0 };
+    if (D) render({ timeline: true });
   }
 
   // ------------------------------------------------------------ query language
@@ -333,7 +362,7 @@
     $('#qbox').title = Q.errors.join('\n');
     const flows = D.flows;
     const mask = new Uint8Array(flows.length);
-    for (let i = 0; i < flows.length; i++) mask[i] = (S.hideGroup && flows[i].grp) ? 0 : (Q.empty || Q.flow(flows[i])) ? 1 : 0;
+    for (let i = 0; i < flows.length; i++) mask[i] = (S.hideGroup && flows[i].grp) || (S.hideList && flows[i].listed) ? 0 : (Q.empty || Q.flow(flows[i])) ? 1 : 0;
 
     let W = null;
     if (S.win) {
@@ -734,6 +763,12 @@
       const nGroup = D.flows.filter((f) => f.grp).length;
       parts.push('<button class="chip" id="bcast" aria-pressed="' + S.hideGroup + '" title="' + nGroup + ' broadcast and multicast sessions (subnet broadcast, SSDP, mDNS…)">' + (S.hideGroup ? 'Broadcast hidden' : 'Hide broadcast') + '</button>');
     }
+    if (D.listed || LISTS.own) {
+      parts.push('<button class="chip" id="known" aria-pressed="' + S.hideList + '" title="' + fmtInt(D.listed) + ' conversations match ' + (LISTS.own ? 'your list or ' : '') + 'the built-in list of 10,000 popular sites. Anything that scores 60 or more stays visible.">' +
+        (S.hideList ? 'Hidden by list (' + fmtInt(D.listed) + ')' : 'Hide popular sites') + '</button>');
+    }
+    parts.push(LISTS.own ? '<button class="chip" id="ownlist" title="Remove your list">' + esc(LISTS.ownName) + ' (' + fmtInt(LISTS.own.size) + ') ✕</button>'
+      : '<button class="chip" id="ownlist" title="A text file with one domain, IP address or range per line. It stays in this browser.">Add your own list</button>');
     if (m.unsupported) parts.push('<span class="err">' + fmtInt(m.unsupported) + ' frames could not be decoded</span>');
     $('#sub').innerHTML = parts.join('');
   }
@@ -785,7 +820,7 @@
     const color = S.colorBy === 'src' ? (D.colSrc.get(c.c) || 0) : (D.colSvc.get(c.svc) || 0);
     return '<div class="row" data-conv="' + esc(c.key) + '"><span class="sw" style="background:var(--c' + color + ')"></span>' +
       '<div class="m"><div>' + esc(convLabel(c)) + '</div><div>' + (extraSub || (fmtInt(c.n) + (c.n === 1 ? ' session · ↑ ' : ' sessions · ↑ ') + fmtBytes(c.bc) + ' ↓ ' + fmtBytes(c.bs))) + '</div>' +
-      '<div>' + scorePill(c) + tagHTML(tagsFor(c)) + '</div></div><div class="v">' + fmtMetric(c.v) + '</div></div>';
+      '<div class="tags">' + scorePill(c) + tagHTML(tagsFor(c)) + '</div></div><div class="v">' + fmtMetric(c.v) + '</div></div>';
   }
 
   // ------------------------------------------------------------ detail panel
@@ -954,6 +989,9 @@
       '<p>Size tests work on whole conversations: <code>bytes&gt;1M</code> <code>sent&gt;500k</code> <code>sessions&gt;=10</code></p>' +
       '<p>So do scores and tags: <code>score&gt;=60</code> <code>tag:periodic</code> <code>!tag:http</code>. Tags: ' + Object.keys(FlowloomTriage.POINTS).map((x) => '<code>' + x + '</code>').join(' ') + '</p>' +
       '<p>A bare word searches addresses, names, SNI, HTTP hosts and paths.</p>' +
+      '<h3>Hiding what you know</h3><p><b>Hide popular sites</b> removes traffic to 10,000 well-known sites. <b>Add your own list</b> takes a text file with one entry per line:</p>' +
+      '<p><code>example.com</code> <code>10.0.0.0/8</code> <code>203.0.113.7</code> <code>!docs.example.com</code></p>' +
+      '<p>Subdomains match too, <code>!</code> means never hide, and <code>#</code> starts a comment. Anything that scores 60 or more stays visible.</p>' +
       '<h3>Try on the demo</h3>' +
       ['score>=40', 'dport:8443', 'sent>1M', 'proto:udp !dport:443', 'host:*google*', 'method:GET'].map((q) => '<p><a href="#" data-act="try" data-q="' + esc(q) + '"><code>' + esc(q) + '</code></a></p>').join('') +
       '<h3>Clicks</h3><p>Hover a band or node to trace it. Click for details. Click an <b>Other</b> node to expand that column. Drag on the timeline to choose a time window, double-click it to clear, ▶ to replay.</p></div>';
@@ -989,6 +1027,12 @@
   subEl.addEventListener('focusin', (e) => { const el = e.target.closest('[data-tip=l2]'); if (el && D) { const r = el.getBoundingClientRect(); tip.innerHTML = l2TipHTML(); tip.classList.add('on'); placeTip({ clientX: r.left, clientY: r.bottom, target: el }); } });
   subEl.addEventListener('focusout', hideTip);
   subEl.addEventListener('click', (e) => {
+    if (e.target.closest('#known')) { S.hideList = !S.hideList; S.extra = { s: 0, v: 0, d: 0 }; render({ timeline: true }); }
+    if (e.target.closest('#ownlist')) {
+      if (!LISTS.own) { $('#listfile').click(); return; }
+      LISTS.own = null; LISTS.ownName = '';
+      refreshLists();
+    }
     if (e.target.closest('#bcast')) { S.hideGroup = !S.hideGroup; S.extra = { s: 0, v: 0, d: 0 }; render({ timeline: true }); }
   });
 
@@ -1256,6 +1300,11 @@
   });
 
   // ------------------------------------------------------------ files
+  const isList = (f) => /\.(txt|csv|list|lst|conf)$/i.test(f.name);
+  async function openFiles(files) {   // a list and a capture can be dropped together
+    for (const f of Array.from(files).filter(isList).slice(0, 1)) await loadOwnList(f);
+    await openFile(Array.from(files).find((f) => !isList(f)));
+  }
   async function openFile(file) {
     if (!file) return;
     if (file.size > 1.5e9) toast('That is a big capture; parsing may run out of browser memory.', 5000);
@@ -1265,12 +1314,13 @@
   }
   $('#open').addEventListener('click', () => $('#file').click());
   $('#file').addEventListener('change', (e) => { openFile(e.target.files[0]); e.target.value = ''; });
+  $('#listfile').addEventListener('change', (e) => { if (e.target.files[0]) loadOwnList(e.target.files[0]); e.target.value = ''; });
   const dropOv = $('#dropOv');
   let dragDepth = 0;
   window.addEventListener('dragenter', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) { dragDepth++; dropOv.classList.add('on'); } });
   window.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) dropOv.classList.remove('on'); });
   window.addEventListener('dragover', (e) => e.preventDefault());
-  window.addEventListener('drop', (e) => { e.preventDefault(); dragDepth = 0; dropOv.classList.remove('on'); openFile(e.dataTransfer.files[0]); });
+  window.addEventListener('drop', (e) => { e.preventDefault(); dragDepth = 0; dropOv.classList.remove('on'); openFiles(e.dataTransfer.files); });
 
   document.addEventListener('keydown', (e) => {
     if (e.target === qEl) return;
@@ -1299,20 +1349,30 @@
   setTheme(savedTheme === 'dark' ? 'dark' : 'light', false);
   $('#theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark', true));
 
-  // ------------------------------------------------------------ demo capture
-  async function loadDemo() {
-    const b64 = document.getElementById('demo-data').textContent.trim();
-    if (!b64 || b64.startsWith('<!--')) { showEmptyStart(); return; }
+  // ------------------------------------------------------------ embedded data
+  async function unpack(id) {   // base64 gzip -> Response, or null if this build has none
+    const b64 = document.getElementById(id).textContent.trim();
+    if (!b64 || b64.startsWith('<!--')) return null;
+    const bin = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+    return new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream('gzip')));
+  }
+  async function loadSites() {
     try {
-      const bin = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
-      const stream = new Blob([bin]).stream().pipeThrough(new DecompressionStream('gzip'));
-      const buf = await new Response(stream).arrayBuffer();
-      loadBuffer(buf, 'demo.pcap (synthetic)');
+      const r = await unpack('list-sites');
+      if (r) { LISTS.builtin = FlowloomExclude.parseList(await r.text()); applyLists(); if (D) renderSub(VIEW); }
+    } catch (e) { /* the viewer works without it */ }
+  }
+  async function loadDemo() {
+    try {
+      const r = await unpack('demo-data');
+      if (!r) { showEmptyStart(); return; }
+      loadBuffer(await r.arrayBuffer(), 'demo.pcap (synthetic)');
     } catch (e) { showEmptyStart(); }
   }
   function showEmptyStart() {
     $('#sub').innerHTML = '<span>Open or drop a .pcap / .pcapng file to begin. Everything stays in this browser.</span>';
     detail.innerHTML = helpHTML();
   }
+  loadSites();
   loadDemo();
 }
