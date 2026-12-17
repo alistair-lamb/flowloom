@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>flowloom</title>
-<meta name="claude:search" content="flowloom is an offline packet-capture visualizer: drop in a pcap or pcapng file and it weaves every connection into an animated Sankey diagram of source hosts, destination services and destination hosts. Filter with a query bar, scrub a timeline to replay traffic, and click any band for connection details, DNS names, TLS SNI and beacon detection. Resembles a network flow map or Wireshark conversation view drawn as a Sankey chart.">
+<meta name="description" content="Offline packet-capture visualizer. Drop in a pcap or Zeek logs and see every connection as an animated Sankey diagram, with beacon detection and triage scoring. Nothing leaves your browser.">
 <style>
 :root{color-scheme:light dark;
   --bg:light-dark(#f4f5f7,#0e1014);--panel:light-dark(#ffffff,#15181e);--raise:light-dark(#eef0f3,#1c2027);
@@ -163,7 +163,7 @@ main{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;min
 #detail .stat b{font-size:16px;font-weight:650;font-variant-numeric:tabular-nums}
 #detail .kv{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:4px 10px}
 #detail .kv dt{color:var(--muted)}
-#detail .kv dd{margin:0;word-break:break-all}
+#detail .kv dd{margin:0;overflow-wrap:anywhere}
 #detail .row{display:flex;align-items:center;gap:8px;padding:7px 8px;margin:0 -8px;border-radius:6px;cursor:pointer}
 #detail .row:hover{background:var(--raise)}
 #detail .row .sw{width:4px;align-self:stretch;border-radius:2px;flex:none}

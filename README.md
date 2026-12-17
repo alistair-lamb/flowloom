@@ -2,14 +2,14 @@
 
 **Runs entirely offline in one HTML file. Your capture never leaves your machine.**
 
-Drop a `.pcap` or `.pcapng` into flowloom and every conversation becomes an animated Sankey diagram: source hosts → services → destinations. Filter it, scrub through time, and click any band for the full connection details. There's no server, no install and no upload; parsing happens in your browser.
+Drop a `.pcap`, a `.pcapng` or Zeek logs into flowloom and every conversation becomes an animated Sankey diagram: source hosts → services → destinations. Filter it, scrub through time, and click any band for the full connection details. There's no server, no install and no upload; parsing happens in your browser.
 
 ![flowloom replaying a capture](docs/demo.gif)
 
 ## Try it
 
 - **Live demo:** open `dist/flowloom.html` (or the GitHub Pages link) and it starts with a synthetic home-network capture already loaded.
-- **Your own traffic:** click **Open capture** or drag a `.pcap` / `.pcapng` onto the page. Parsing runs in a Web Worker in your browser, so the file never leaves your machine.
+- **Your own traffic:** click **Open capture** or drag a file onto the page: a capture, Zeek logs, or either one gzipped. Parsing runs in a Web Worker in your browser, so the file never leaves your machine.
 
 To capture your own:
 
@@ -37,15 +37,18 @@ These are real malware traffic captures published for training. They aren't incl
 |---|---|
 | **Sankey of conversations** | Each band is a conversation: same source IP, destination IP, destination port and protocol. Its width is bytes, bytes sent, bytes received, packets or sessions (you choose), on a linear, √ or log scale so small flows stay visible. |
 | **Trace and drill down** | Hover any band or node to light up its full path. Click it for the details: bytes and packets in each direction, every session with its timing and TCP state, DNS names, TLS SNI and ALPN, HTTP requests and user agents, and the source MAC for local hosts. |
-| **Names, not just IPs** | Destinations are labeled from DNS answers seen in the capture, falling back to TLS SNI and HTTP `Host`. |
+| **Names, not just IPs** | Destinations are labeled from DNS answers seen in the capture, falling back to TLS or QUIC SNI and HTTP `Host`. So names show up even when the browser encrypts its DNS. |
 | **Timeline replay** | A mirrored sent/received histogram sits under the chart. Drag across it to pick a time window and the Sankey re-flows to show only that slice. Press ▶ to replay the whole capture through a sliding window. |
 | **Query bar** | `src:192.168.1.0/24 dport:443 host:*github* !proto:udp bytes>1M`, with autocomplete from the capture's own values. |
-| **Built-in triage** | Conversations are tagged when they look *periodic* (sessions on a regular interval with low jitter, the classic beacon), have *no DNS lookup* (a public IP contacted without resolving a name first), are *upload heavy*, or carry *cleartext HTTP*. The overview panel lists them under "Worth a look". |
+| **Built-in triage** | Conversations get tags for beaconing, missing DNS lookups, odd TLS and more. Each tag adds points, and "Worth a look" puts whatever stacks up the most at the top. [How the score works](#how-the-score-works). |
+| **Hide what you know** | One click hides traffic to 10,000 popular sites. Add your own text file of domains, IP addresses and ranges to hide those too. Anything that scores high stays visible. |
 | **Layer 2 too** | Non-IP frames are counted by type (ARP, LLDP, LLC…); hover the count for the breakdown. ARP is parsed, and an IP address claimed by more than one MAC is flagged as possible ARP spoofing. |
 | **Hide the noise** | One click hides broadcast and multicast traffic, detected from the destination MAC as well as the IP range. |
 | **Light or dark** | Light by default, dark one click away; the choice is remembered. |
 | **Fits the screen** | Each column shows as many nodes as fit and folds the long tail into an **Other (n)** node. Click it to expand. |
-| **Export** | The current view as JSON (nodes, links and per-conversation records) or the diagram as SVG. |
+| **Inside the handshake** | JA4 fingerprints for TLS and QUIC, and server certificates up to TLS 1.2. Click a fingerprint to see everything that client software talked to. |
+| **Zeek logs and huge captures** | Open `conn.log` directly, or use the [command line](#big-captures-and-the-command-line) to turn gigabytes into a small file that opens in seconds. |
+| **Export and share** | The diagram as PNG or SVG, the view as JSON, or a link that carries your filter and settings but nothing from the capture. |
 
 ## Filter syntax
 
@@ -59,20 +62,113 @@ Different fields must all match. Repeating a field means either value. Put `!` i
 | `proto` | `tcp`, `udp`, `icmp`, or a protocol number | `!proto:icmp` |
 | `host` `sni` | DNS name, TLS SNI or HTTP Host (substring or glob) | `host:*google*` `sni:api.github.com` |
 | `method` `uri` `ua` | HTTP request method, path and user agent | `method:POST` `uri:*firmware*` |
+| `ja4` | TLS client fingerprint, from the start or as a glob | `ja4:t13d1516h2` |
+| `cert` | certificate subject, issuer, name or SHA-256 | `cert:*AsyncRAT*` |
 | `bytes` `sent` `recv` `packets` `sessions` | size tests on whole conversations | `bytes>1M` `sent>500k` `sessions>=10` |
+| `score` | triage score, 0 to 100 | `score>=60` |
+| `tag` | triage tag (names are in the table below) | `tag:periodic` `!tag:http` |
 
 A bare word searches addresses, names, SNI, and HTTP hosts and paths. Press `/` to jump to the filter bar, `Esc` to clear the selection, and `Space` to play or pause.
 
-## On a real infection
+## How the score works
+
+The score adds up a conversation's tags and stops at 100. Click a conversation to see what added up.
+
+| Tag | Points | Set when |
+|---|---|---|
+| `no-dns` | 40 | a public IP is contacted without looking up a name first, or an HTTP request names the bare IP as its host |
+| `periodic` | 25 | sessions start on a steady timer |
+| `self-signed` | 25 | the server's certificate vouches for itself |
+| `long-cert` | 25 | the certificate is valid for longer than any public authority may issue (over five years) |
+| `plain-443` | 25 | something other than TLS on port 443 |
+| `jittered` | 20 | sessions start on a timer with random jitter, and each one is small |
+| `heartbeat` | 20 | a timer is ticking inside one open connection |
+| `no-sni` | 20 | TLS without a server name, judged only when the whole ClientHello was captured |
+| `dyn-dns` | 20 | the destination has a dynamic DNS or tunnel name |
+| `tls-port` | 15 | TLS on a port that rarely carries it |
+| `upload` | 15 | over 1 MB sent, and more than three times what came back |
+| `same-size` | 10 | nearly every session sent the same small amount |
+| `http` | 10 | HTTP in the clear |
+
+60 and up is high, 40 and up is medium. No single tag scores high on its own. Tags are worked out over the whole capture, so filtering or zooming in doesn't change them.
+
+**It ranks leads. It doesn't give verdicts.** A video call to a bare IP scores 40, and malware that blends in can score 0.
+
+### What it was tested on
+
+Public malware captures with a documented C2 address, each one mixed into eight minutes of ordinary home browsing:
+
+| Capture | What the C2 looks like | Score | Rank |
+|---|---|---|---|
+| [QuasarRAT](https://github.com/corelight/zeek-quasarrat-detector) | TLS on port 1337, self-signed | 100 | 1st |
+| [AsyncRAT family](https://github.com/corelight/zeek-asyncrat-detector), 3 captures | TLS on odd ports, homemade certificates | 80 to 100 | 1st |
+| [Gozi](https://github.com/corelight/zeek-gozi-detector) | several servers | 10 to 65 | 1st, 2nd, and one missed |
+| [STRRAT](https://github.com/corelight/zeek-strrat-detector) | a check-in every 5 s in one connection | 60 | 1st |
+| [LokiBot](https://github.com/brett-fitz/malware-pcap/tree/main/lokibot) | HTTP to a raw IP | 50 | tied 1st with its download server |
+| [Amadey](https://github.com/keithjjones/zeek-amadey-detector), 2 captures | HTTP to a raw IP | 50 | 1st |
+| [NetSupport](https://github.com/corelight/zeek-netsupport-detector) | plain HTTP on port 443 | 35 | 1st |
+| [njRAT](https://github.com/keithjjones/zeek-njrat-detector) | an ngrok tunnel | 20 | tied 2nd |
+
+The home browsing itself never scored above 25.
+
+**It still misses things.** Of 25 captures from infected machines, 6 raised no warning at all (FormBook, SquirrelWaffle and AgentTesla samples). C2 that uses an ordinary domain, a valid certificate and one quiet connection scores 0. Connections already open when the capture began are judged on less. Most of these tags were also written with some of these captures in hand, so the table shows what the rules do, not how they'll do on the next family.
+
+For beacons, a simulated 60-second timer is caught every time at ±30% jitter and about 80% of the time at ±50%. Randomly timed traffic is mistaken for a beacon less than 2% of the time.
+
+## Big captures and the command line
+
+The browser reads captures piece by piece, so size is limited by the number of packets, not the size of the file. For very large ones there is a command-line tool (Node 20 or newer, nothing to install):
+
+```sh
+node tools/flowloom.mjs big.pcap                        # print what's worth a look
+node tools/flowloom.mjs big.pcap -o big.flowloom.gz     # and save it for the viewer
+ssh router tcpdump -i eth0 -w - | node tools/flowloom.mjs -
+```
+
+A 5.6 GB capture took 19 seconds and 204 MB of memory, and became a 1.4 MB file. That file holds the sessions with their names, certificates and HTTP request lines, but no packet contents.
+
+**Zeek logs** open in the viewer too. `conn.log` is enough; select `dns.log`, `ssl.log`, `http.log` and `x509.log` along with it for names, TLS details, requests and certificates. Tab-separated and JSON logs both work. The logs only have totals per session, so the timeline is an estimate, and check-ins inside one connection can't be seen.
+
+## Hiding popular sites
+
+**Hide popular sites** uses a built-in list of 10,000 sites, plus networks that only Google, Apple and Microsoft 365 use, for connections with no name. Clouds and CDNs anyone can rent (AWS, Azure, Google Cloud, Cloudflare, Fastly, Akamai) are never hidden by address. **Add your own list** takes a text file, one entry per line:
+
+```
+# comments are fine
+example.com          # and its subdomains
+10.20.0.0/16
+203.0.113.7
+!docs.example.com    # never hide this one
+```
+
+Popular isn't the same as safe, so the built-in list leaves out sites where anyone can host content or run a command channel (GitHub, Dropbox, Discord, the big clouds), along with anything on a threat feed. Hiding also has limits:
+
+- A conversation that scores 60 or more stays visible.
+- If a site's name came only from the client's own SNI or Host header, which malware can fake, any warning tag keeps it visible. The same goes for matches by network.
+- A popular site with a self-signed certificate always stays visible, because that could be someone in the middle.
+
+Your list stays in the browser and is forgotten when you close the page. **Update the built-in lists**, in the same menu, downloads the newest ones from this repository. That click is the only time flowloom goes online, and it sends nothing. The built-in lists are made by `tools/make_sitelist.py` and `tools/make_dyndns.py`, which also document the sources.
+
+## On real infections
+
+### AsyncRAT, encrypted
+
+![flowloom on an AsyncRAT capture](docs/demo-asyncrat.gif)
+
+Nothing here can be read: the C2 runs over TLS. It still scores 80, because of everything around the encryption. The server is a dynamic DNS name on port 4782, the client never says which site it wants, and the certificate vouches for itself and is valid until the year 9999.
+
+*Capture credit:* [corelight/zeek-asyncrat-detector](https://github.com/corelight/zeek-asyncrat-detector), from [ANY.RUN](https://app.any.run/tasks/9596cf60-0da6-47a7-a375-1f25ae32d843/). The capture isn't redistributed here.
+
+### LokiBot, in the clear
 
 ![flowloom on a LokiBot infection capture](docs/demo-lokibot.gif)
 
-This is a LokiBot infection capture from 2021-09-14: one Windows host, ten minutes, 3,679 packets. Out of 23 conversations, "Worth a look" surfaces exactly two, both reached by raw IP with no DNS lookup and both over cleartext HTTP:
+This is a LokiBot infection capture from 2021-09-14: one Windows host, ten minutes, 3,679 packets. Hiding popular sites leaves 6 of its 23 conversations, and "Worth a look" surfaces exactly two, both reached by raw IP with no DNS lookup and both over cleartext HTTP:
 
 - **103.232.55.148**: a 1.5 MB download, the malware being fetched from `/service/`
 - **136.243.159.53**: the capture's only HTTP POSTs, to `/~element/page.php`, the LokiBot command-and-control check-ins
 
-Typing `method:POST` isolates the C2 in one step.
+Typing `method:POST` then isolates the C2 in one step.
 
 *Capture credit:* [`2021-09-14-lokibot.pcap`](https://github.com/brett-fitz/malware-pcap/tree/main/lokibot) from [brett-fitz/malware-pcap](https://github.com/brett-fitz/malware-pcap), whose analysis identifies the download URL and the C2. The capture isn't redistributed here.
 
@@ -86,6 +182,7 @@ All remote hosts use the RFC 5737 documentation ranges (`192.0.2.0/24`, `198.51.
 
 ```
 pcap / pcapng ──► parser (Web Worker)                    ──► viewer (main thread)
+Zeek logs ──────► ┘
                    link layer: Ethernet, VLAN, Linux SLL/SLL2,     filter ► time window ► conversations
                    loopback, raw IP                                ► top-N + Other per column
                    IPv4 / IPv6 (+ extension headers)               ► d3-sankey layout ► animated SVG
@@ -93,38 +190,42 @@ pcap / pcapng ──► parser (Web Worker)                    ──► viewer 
                    SYN direction or port heuristics
                    DNS answers, TLS ClientHello (SNI/ALPN),
                    HTTP request line + Host, ARP bindings
+                                                          └──► triage and exclusion lists (main thread, once per capture)
 ```
 
 - **Sessions** are TCP connections (split on a new SYN after FIN/RST, or after 15 minutes idle) and UDP/other exchanges (split after 2 minutes of silence).
 - **Conversations** group sessions by source IP, destination IP, destination port and protocol. Each conversation becomes one path through the three columns, so highlighting a band always traces real end-to-end traffic.
+- **ClientHellos** are pieced together across packets, because post-quantum key shares no longer fit in one.
+- **QUIC** scrambles its first packets with a key derived from a published salt and a connection ID sent in the clear ([RFC 9001](https://www.rfc-editor.org/rfc/rfc9001#section-5.2)), so the ClientHello can be read offline. Nothing after the handshake starts can.
 - Per-packet timestamps, lengths and directions are kept in typed arrays, so re-slicing by time window is a binary search plus a tight loop.
 
 ## Build
 
-The shipped `dist/flowloom.html` is self-contained (d3 7.9, d3-sankey 0.12.3, parser, viewer and demo all inlined). To rebuild it:
+The shipped `dist/flowloom.html` is self-contained (d3 7.9, d3-sankey 0.12.3, parser, triage rules, site lists, viewer and demo all inlined). To rebuild it:
 
 ```sh
 npm install        # only needed if vendor/ is missing
 npm run build      # -> dist/flowloom.html   (npm run build:nodemo for a version without the demo)
-npm test           # parser and triage tests
+npm test           # all tests
 npm run demo       # regenerate the synthetic capture
 ```
 
-Source lives in `src/`: `parser.js` (pure JS, also runs under Node), `triage.js` (the "Worth a look" rules, also runs under Node), `app.js` (the viewer) and `index.html` (layout and styles).
+Source lives in `src/`: `parser.js` (pure JS, also runs under Node), `quic.js`, `ja4.js` and `cert.js` (QUIC's first packets, fingerprints, certificates), `zeek.js` and `session.js` (the other file formats), `open.js` (works out which is which), `triage.js` (tags and score), `exclude.js` (hiding listed sites) and `viewlink.js` (shared views), which also run under Node, `app.js` (the viewer) and `index.html` (layout and styles).
 
 ## Limits
 
-- The whole capture is loaded into browser memory. Hundreds of MB is fine; multi-GB captures want a command-line pre-processor (on the roadmap).
-- No TCP stream reassembly. SNI and HTTP are read from the first segments a client sends, which covers normal ClientHellos and request lines.
-- QUIC is shown as `443/udp quic`, without SNI (its Initial packets are encrypted).
+- Every packet's time, size and direction is kept in browser memory, 17 bytes each. Beyond a hundred million packets, use the command line.
+- No full TCP stream reassembly. The TLS handshake is pieced together, and HTTP is read from the first segments a client sends.
+- TLS 1.3 encrypts the server's certificate, so there is none to read.
+- JA4 adds no points. Half the fingerprints in ordinary traffic are rare too, so a rare one says little by itself.
+- Encrypted ClientHello hides the real site name. flowloom shows the public name the browser sends in its place.
 - 802.11 radiotap captures aren't supported yet. Capture on the wired or monitor-decoded interface.
 
 ## Roadmap
 
-- Import Zeek `conn.log`, so large or long-running captures can be explored without the raw pcap
-- Command-line pre-processor that turns big captures into flowloom JSON
-- JA4 fingerprints in the session details
-- PNG export and shareable view links
+- Two captures side by side, to see what's new
+- Beacons inside QUIC connections
+- Flow records from other tools (CSV, NetFlow)
 
 ## Background
 
@@ -132,4 +233,6 @@ flowloom rebuilds an idea from traffic Sankey visualizations I made in Splunk ar
 
 ## License
 
-MIT. d3 and d3-sankey are ISC-licensed; their license files are in `vendor/`.
+MIT. JA4 was created by John Althouse and published by [FoxIO](https://github.com/FoxIO-LLC/ja4) under the BSD 3-Clause license; `src/ja4.js` is an independent implementation of JA4 only, not of JA4+. d3 and d3-sankey are ISC-licensed; their license files are in `vendor/`.
+
+`lists/top-sites.txt` is derived from the [Majestic Million](https://majestic.com/reports/majestic-million) (CC BY 3.0) and Cisco Umbrella's Top 1M, by way of the [MISP warning lists](https://github.com/MISP/misp-warninglists), filtered and merged. `lists/dynamic-dns.txt` comes from the MISP warning lists (CC0). `lists/owner-networks.txt` is picked by hand from the owners' published ranges.
