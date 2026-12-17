@@ -106,11 +106,11 @@ The shipped `dist/flowloom.html` is self-contained (d3 7.9, d3-sankey 0.12.3, pa
 ```sh
 npm install        # only needed if vendor/ is missing
 npm run build      # -> dist/flowloom.html   (npm run build:nodemo for a version without the demo)
-npm test           # parser tests against the demo capture in pcap and pcapng form
+npm test           # parser and triage tests
 npm run demo       # regenerate the synthetic capture
 ```
 
-Source lives in `src/`: `parser.js` (pure JS, also runs under Node), `app.js` (the viewer) and `index.html` (layout and styles).
+Source lives in `src/`: `parser.js` (pure JS, also runs under Node), `triage.js` (the "Worth a look" rules, also runs under Node), `app.js` (the viewer) and `index.html` (layout and styles).
 
 ## Limits
 

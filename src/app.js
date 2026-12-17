@@ -38,9 +38,7 @@
     if (f.proto === 17 && f.sp === 443) return 'quic';
     return SERVICES[f.sp] || '';
   }
-  function isPrivate(ip) {
-    return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.|fe80:|fc|fd|::1$)/i.test(ip);
-  }
+  const { convKey, isPrivate } = FlowloomTriage;
   function isGroupIP(ip) {
     return /^(22[4-9]|23\d)\./.test(ip) || ip === '255.255.255.255' || /^ff[0-9a-f]{2}:/i.test(ip);
   }
@@ -148,7 +146,7 @@
       for (const h of [f.name, f.sni, ...(f.http || []).map((x) => x.host)]) if (h) hostNames.set(h, (hostNames.get(h) || 0) + f.bc + f.bs);
     }
     D = {
-      name, meta: r.meta, flows, names, macs: r.macs, arp: r.arp, groupIPs, pk: r.pk, order, tsAt, n,
+      name, meta: r.meta, flows, names, triage: FlowloomTriage.analyze(flows, { names, dnsSeen: r.meta.dnsSeen }), macs: r.macs, arp: r.arp, groupIPs, pk: r.pk, order, tsAt, n,
       t0: r.meta.start, t1: r.meta.end,
       colSrc: rank((f) => f.c), colSvc: rank((f) => f.svc),
       sugg: {
@@ -336,7 +334,7 @@
       const f = flows[i];
       let bc = f.bc, bs = f.bs, pc = f.pc, ps = f.ps;
       if (W) { bc = W.bc[i]; bs = W.bs[i]; pc = W.pc[i]; ps = W.ps[i]; if (!pc && !ps) continue; }
-      const key = f.c + '|' + f.s + '|' + f.svc;
+      const key = convKey(f);
       let c = convMap.get(key);
       if (!c) {
         c = { key, c: f.c, s: f.s, svc: f.svc, sp: f.sp, proto: f.proto, pn: f.pn, sname: f.sname, name: f.name, grp: f.grp, flows: [], bc: 0, bs: 0, pc: 0, ps: 0, n: 0, first: Infinity, last: -Infinity };
@@ -355,7 +353,7 @@
       convs.push(c);
     }
     convs.sort((a, b) => b.v - a.v);
-    return { convs, convMap, mask, total: new Set(flows.map((f) => f.c + '|' + f.s + '|' + f.svc)).size };
+    return { convs, convMap, mask, total: new Set(flows.map(convKey)).size };
   }
 
   // ------------------------------------------------------------ graph
@@ -722,35 +720,15 @@
   }
 
   // ------------------------------------------------------------ analysis helpers
-  function periodicity(c) {
-    if (c._per !== undefined) return c._per;
-    let res = null;
-    if (c.n >= 5) {
-      const starts = c.flows.map((i) => D.flows[i].first).sort((a, b) => a - b);
-      const iv = [];
-      for (let i = 1; i < starts.length; i++) iv.push(starts[i] - starts[i - 1]);
-      const med = d3.median(iv);
-      if (med >= 2) {
-        const inl = iv.filter((x) => Math.abs(x - med) <= med * 0.1);
-        const jitter = inl.length > 1 ? d3.deviation(inl) / med : 0;
-        if (inl.length / iv.length >= 0.8 && jitter <= 0.05) res = { med, within: inl.length, of: iv.length, jitter };
-      }
-    }
-    c._per = res;
-    return res;
-  }
-  function noDns(c) {
-    return D.meta.dnsSeen && (c.proto === 6 || c.proto === 17) && !isPrivate(c.s) && !c.grp && !D.names[c.s] &&
-      c.sp !== 53 && c.sp !== 123 && !c.flows.some((i) => D.flows[i].sni);
-  }
+  const TAG_TEXT = {
+    periodic: (t) => 'periodic ~' + fmtDur(t.periodic.med),
+    'no-dns': () => 'no DNS lookup',
+    upload: () => 'upload heavy',
+    http: () => 'cleartext HTTP',
+  };
   function tagsFor(c) {
-    const t = [];
-    const per = c.grp ? null : periodicity(c);   // broadcast/multicast announcements are periodic by design
-    if (per) t.push(['w', 'periodic ~' + fmtDur(per.med)]);
-    if (noDns(c)) t.push(['w', 'no DNS lookup']);
-    if (c.bc >= 1e6 && c.bc > 3 * c.bs) t.push(['w', 'upload heavy']);
-    if (c.flows.some((i) => D.flows[i].http)) t.push(['', 'cleartext HTTP']);
-    return t;
+    const t = D.triage.get(c.key);
+    return t.tags.map((g) => [g.warn ? 'w' : '', TAG_TEXT[g.id](t)]);
   }
   const tagHTML = (t) => t.map(([k, s]) => '<span class="tag ' + k + '">' + esc(s) + '</span>').join('');
   function convLabel(c) {
@@ -864,7 +842,7 @@
   function convHTML(c, fromPath) {
     if (!c) return null;
     const fl = c.flows.map((i) => D.flows[i]).sort((a, b) => a.first - b.first);
-    const per = periodicity(c);
+    const per = D.triage.get(c.key).periodic;
     const snis = Array.from(new Set(fl.map((f) => f.sni).filter(Boolean)));
     const alpn = Array.from(new Set(fl.map((f) => f.alpn).filter(Boolean)));
     const http = fl.flatMap((f) => f.http || []);
@@ -1160,13 +1138,14 @@
   // ------------------------------------------------------------ export
   function convJSON(c) {
     const fl = c.flows.map((i) => D.flows[i]);
+    const per = D.triage.get(c.key).periodic;
     return {
       source: c.c, destination: c.s, destination_names: D.names[c.s] || [], service: c.svc, protocol: c.pn, port: c.sp,
       sessions: c.n, bytes_sent: c.bc, bytes_received: c.bs, packets_sent: c.pc, packets_received: c.ps,
       first_seen: new Date(c.first * 1000).toISOString(), last_seen: new Date(c.last * 1000).toISOString(),
       tls_sni: Array.from(new Set(fl.map((f) => f.sni).filter(Boolean))),
       http: fl.flatMap((f) => (f.http || []).map((h) => ({ method: h.method, host: h.host, uri: h.uri }))),
-      periodic_interval_s: periodicity(c) ? +periodicity(c).med.toFixed(2) : null,
+      periodic_interval_s: per ? +per.med.toFixed(2) : null,
       flags: tagsFor(c).map((t) => t[1]),
     };
   }

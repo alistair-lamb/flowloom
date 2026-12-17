@@ -1,5 +1,5 @@
 // Build dist/flowloom.html: one self-contained file with d3, d3-sankey, the parser,
-// the viewer and the gzipped demo capture inlined. No network needed to run it.
+// the triage rules, the viewer and the gzipped demo capture inlined. No network needed to run it.
 //   node build.mjs            -> with the demo capture
 //   node build.mjs --no-demo  -> without it (smaller)
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -23,6 +23,7 @@ html = html
   .replace('<!--D3-->', () => '<script>' + safe(vendor('d3/dist/d3.min.js')) + '</script>')
   .replace('<!--SANKEY-->', () => '<script>' + safe(vendor('d3-sankey/dist/d3-sankey.min.js')) + '</script>')
   .replace('<!--PARSER-->', () => safe(r('./src/parser.js')))
+  .replace('<!--TRIAGE-->', () => safe(r('./src/triage.js')))
   .replace('<!--APP-->', () => safe(r('./src/app.js')))
   .replace('<!--DEMO-->', () => demo);
 
