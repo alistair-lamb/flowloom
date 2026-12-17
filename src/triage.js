@@ -3,10 +3,14 @@
  * Copyright (c) 2026 Alistair Lamb · MIT License · https://github.com/alistair-lamb/flowloom */
 (function (root) {
   'use strict';
+  const Intel = root.FlowloomIntel || require('./intel.js');
 
-  // What each tag adds to a conversation's score. No single tag reaches 60 ("high"): it takes signals stacking up.
+  // What each tag adds to a conversation's score. Nothing a connection merely does reaches 60 ("high") by itself: it takes
+  // signals stacking up. Only a certificate already known to belong to malware does, as two servers never share one by chance.
+  // Threat lists only ever add: no list knows everything, so behavior alone can still reach 100.
+  const KNOWN = { 'known-cert': 60, 'known-bad': 40, 'bad-network': 30 };
   const POINTS = {
-    'no-dns': 40, periodic: 25, 'plain-443': 25, 'self-signed': 25, 'long-cert': 25, jittered: 20, heartbeat: 20, 'no-sni': 20, 'dyn-dns': 20, 'tls-port': 15, upload: 15, 'same-size': 10, http: 10,
+    ...KNOWN, 'no-dns': 40, periodic: 25, 'plain-443': 25, 'self-signed': 25, 'long-cert': 25, jittered: 20, heartbeat: 20, 'no-sni': 20, 'dyn-dns': 20, 'tls-port': 15, upload: 15, 'same-size': 10, http: 10,
   };
   const HIGH = 60, MEDIUM = 40;
 
@@ -146,10 +150,16 @@
     return med < 5000 && sent.filter((x) => Math.abs(x - med) <= med * 0.1).length / sent.length >= 0.8;
   }
 
-  function triage(c, ctx) {
+  function triage(c, ctx, reached) {
     let periodic = periodicity(c.flows.map((f) => f.first));
     if (periodic && !periodic.steady && median(c.flows.map((f) => f.bc + f.bs)) > SMALL) periodic = null;
     const tags = [];
+    if (reached && !c.grp) {
+      const known = Intel.check(c, ctx.intel, { of: ctx.names, reached });
+      if (known.cert) tags.push({ id: 'known-cert', warn: true, hit: known.cert });
+      if (known.bad) tags.push({ id: 'known-bad', warn: true, hit: known.bad });
+      else if (known.network) tags.push({ id: 'bad-network', warn: true, hit: known.network });
+    }
     if (periodic && !c.grp) tags.push({ id: periodic.steady ? 'periodic' : 'jittered', warn: true });   // broadcast and multicast are periodic by design
     if (noDns(c, ctx)) tags.push({ id: 'no-dns', warn: true });
     if (!c.grp && !isPrivate(c.s)) {
@@ -173,22 +183,28 @@
   }
 
   // Judge every conversation once, over the whole capture, so a filter or time window can't change the verdict.
-  // ctx: { names: { ip: [name, …] }, dnsSeen: boolean, dynDns: Set of domains }. Returns a Map of convKey -> { periodic, beat, tags, score, level }.
+  // ctx: { names: { ip: [name, …] }, dnsSeen: boolean, dynDns: Set of domains, intel: [list, …] }. Returns a Map of convKey -> { periodic, beat, tags, score, level }.
   function analyze(flows, ctx) {
     const convs = new Map();
     for (const f of flows) {
       const key = convKey(f);
       let c = convs.get(key);
-      if (!c) { c = { s: f.s, sp: f.sp, proto: f.proto, grp: f.grp, flows: [], bc: 0, bs: 0 }; convs.set(key, c); }
+      if (!c) { c = { s: f.s, sp: f.sp, proto: f.proto, grp: f.grp, first: f.first, last: f.last, flows: [], bc: 0, bs: 0 }; convs.set(key, c); }
       c.flows.push(f);
       c.bc += f.bc; c.bs += f.bs;
+      c.first = Math.min(c.first, f.first); c.last = Math.max(c.last, f.last);
+    }
+    let reached = null;   // every name that was really connected to, not just looked up
+    if (ctx.intel && ctx.intel.length) {
+      reached = new Set();
+      for (const c of convs.values()) if (c.sp !== 53) for (const n of ctx.names[c.s] || []) reached.add(n);
     }
     const out = new Map();
-    for (const [key, c] of convs) out.set(key, triage(c, ctx));
+    for (const [key, c] of convs) out.set(key, triage(c, ctx, reached));
     return out;
   }
 
-  const api = { POINTS, HIGH, analyze, label, isGroupIP, convKey, periodicity, rhythm, isPrivate, inDomains, parseDomains };
+  const api = { POINTS, KNOWN, HIGH, analyze, label, isGroupIP, convKey, periodicity, rhythm, isPrivate, inDomains, parseDomains };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.FlowloomTriage = api;
 })(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);

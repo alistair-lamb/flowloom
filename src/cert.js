@@ -6,6 +6,28 @@
   const { sha256 } = root.FlowloomQuic || require('./quic.js');
   const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 
+  // Only here because the public lists of malicious certificates still identify them by SHA-1.
+  function sha1(msg) {
+    const len = msg.length, b = new Uint8Array(((len + 72) >> 6) << 6), v = new DataView(b.buffer), w = new Int32Array(80);
+    b.set(msg); b[len] = 0x80;
+    v.setUint32(b.length - 4, len * 8);
+    const h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+    for (let p = 0; p < b.length; p += 64) {
+      for (let i = 0; i < 80; i++) {
+        if (i < 16) { w[i] = v.getInt32(p + i * 4); continue; }
+        const x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+        w[i] = (x << 1) | (x >>> 31);
+      }
+      let [a, c, d, e, f] = h;
+      for (let i = 0; i < 80; i++) {
+        const t = (i < 20 ? ((c & d) | (~c & e)) + 0x5a827999 : i < 40 ? (c ^ d ^ e) + 0x6ed9eba1 : i < 60 ? ((c & d) | (c & e) | (d & e)) + 0x8f1bbcdc : (c ^ d ^ e) + 0xca62c1d6) + ((a << 5) | (a >>> 27)) + f + w[i] | 0;
+        f = e; e = d; d = (c << 30) | (c >>> 2); c = a; a = t;
+      }
+      [a, c, d, e, f].forEach((x, i) => { h[i] = (h[i] + x) | 0; });
+    }
+    return h.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
+  }
+
   // ---------- just enough DER ----------
   function node(b, p, end) {   // { tag, from, to, next } of the value at p, or throws
     let len = b[p + 1], at = p + 2;
@@ -55,7 +77,7 @@
     const out = {
       subject: nameOf(der, subject), issuer: nameOf(der, issuer),
       self: hex(der.subarray(issuer.from, issuer.to)) === hex(der.subarray(subject.from, subject.to)),
-      from: time(der, validity[0]), to: time(der, validity[1]), names: [], sha256: hex(sha256(der)),
+      from: time(der, validity[0]), to: time(der, validity[1]), names: [], sha256: hex(sha256(der)), sha1: sha1(der),
     };
     const exts = f.find((n) => n.tag === 0xa3);
     if (exts) for (const e of children(der, children(der, exts)[0])) {
@@ -106,7 +128,7 @@
     return done ? { version, cert: null } : null;
   }
 
-  const api = { readServer, parseCert };
+  const api = { readServer, parseCert, sha1 };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.FlowloomCert = api;
 })(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);

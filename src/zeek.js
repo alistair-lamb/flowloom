@@ -98,7 +98,7 @@
       } else if (kind === 'x509') {
         const id = get('fingerprint') || get('id');
         const subject = get('certificate.subject') || '', issuer = get('certificate.issuer') || '';
-        if (id) certs.set(id, { subject, issuer, self: !!subject && subject === issuer, from: time(get('certificate.not_valid_before') || 0), to: time(get('certificate.not_valid_after') || 0), names: list(get('san.dns'), inner).slice(0, 50).map(String), sha256: /^[0-9a-f]{64}$/i.test(get('fingerprint')) ? get('fingerprint') : '' });
+        if (id) certs.set(id, { subject, issuer, self: !!subject && subject === issuer, from: time(get('certificate.not_valid_before') || 0), to: time(get('certificate.not_valid_after') || 0), names: list(get('san.dns'), inner).slice(0, 50).map(String), sha256: /^[0-9a-f]{64}$/i.test(get('fingerprint')) ? get('fingerprint') : '', sha1: /^[0-9a-f]{40}$/i.test(get('fingerprint')) ? get('fingerprint').toLowerCase() : '' });
       } else if (kind === 'dns') {
         meta.dnsSeen = true;
         later.dns.push([get('uid'), { t: time(get('ts')), qname: get('query') || '', qtype: get('qtype_name') || '', answers: list(get('answers'), inner).map(String), rcode: { NOERROR: 0, NXDOMAIN: 3 }[get('rcode_name')] === undefined ? -1 : { NOERROR: 0, NXDOMAIN: 3 }[get('rcode_name')], done: get('rcode_name') !== undefined }]);
@@ -123,7 +123,7 @@
         f.tls = 'full';
         f.opens = f.opens && 'tls';
         f.sni = t.sni && t.sni.toLowerCase(); f.alpn = t.alpn; f.tlsv = t.version; f.ja4 = t.ja4 || f.ja4;
-        f.cert = certs.get(t.cert) || (t.subject && t.issuer ? { subject: t.subject, issuer: t.issuer, self: t.subject === t.issuer, from: null, to: null, names: [], sha256: '' } : null);
+        f.cert = certs.get(t.cert) || (t.subject && t.issuer ? { subject: t.subject, issuer: t.issuer, self: t.subject === t.issuer, from: null, to: null, names: [], sha256: '', sha1: '' } : null);
         if (f.sni) learn(f.s, f.sni);
       }
       for (const [uid, h] of later.http) {

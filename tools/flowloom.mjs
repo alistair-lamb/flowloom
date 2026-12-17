@@ -11,6 +11,8 @@ const require = createRequire(import.meta.url);
 const { createParser } = require('../src/parser.js');
 const Triage = require('../src/triage.js');
 const Session = require('../src/session.js');
+const Intel = require('../src/intel.js');
+const Exclude = require('../src/exclude.js');
 
 const HELP = `Usage: flowloom <capture> [options]
 
@@ -20,6 +22,8 @@ prints the conversations most worth a look. Nothing leaves this machine.
   -o, --out <file>   also save it for the viewer, e.g. big.flowloom.gz
   -n, --top <n>      how many conversations to print (default 10)
   -b, --bin <sec>    time step in the saved file (default 1; larger makes it smaller)
+  -i, --intel <file> also look for the indicators in this file (a ThreatFox export,
+                     or a newer intel.json from flowloom's GitHub)
   -h, --help
 
   flowloom big.pcap -o big.flowloom.gz
@@ -28,7 +32,7 @@ prints the conversations most worth a look. Nothing leaves this machine.
 
 let args;
 try {
-  args = parseArgs({ allowPositionals: true, options: { out: { type: 'string', short: 'o' }, top: { type: 'string', short: 'n', default: '10' }, bin: { type: 'string', short: 'b', default: '1' }, help: { type: 'boolean', short: 'h' } } });
+  args = parseArgs({ allowPositionals: true, options: { out: { type: 'string', short: 'o' }, top: { type: 'string', short: 'n', default: '10' }, bin: { type: 'string', short: 'b', default: '1' }, intel: { type: 'string', short: 'i', multiple: true, default: [] }, help: { type: 'boolean', short: 'h' } } });
 } catch (e) { fail(e.message); }
 const [file, extra] = args.positionals;
 if (args.values.help) { process.stdout.write(HELP); process.exit(0); }
@@ -59,6 +63,20 @@ async function* unzipped(src) {   // looks at the first bytes, so the file name 
   }
 }
 
+const list = (name) => readFileSync(new URL('../lists/' + name, import.meta.url), 'utf8');
+const dynDns = Triage.parseDomains(list('dynamic-dns.txt'));
+const intel = [Intel.read(list('intel.json'))];
+for (const f of args.values.intel) {
+  try {
+    const text = readFileSync(f, 'utf8');
+    if (/^\s*\{\s*"flowloom"/.test(text)) { intel[intel.length - 1] = Intel.read(text); continue; }   // replaces the built-in one
+    const sites = Exclude.parseList(list('top-sites.txt')).domains;
+    const feed = Intel.readFeed(text, f.split(/[\\/]/).pop(), (n) => dynDns.has(n) || (Triage.inDomains(n, sites) && !Triage.inDomains(n, dynDns)));
+    if (!feed.size) fail('nothing usable in ' + f);
+    intel.unshift(feed);
+  } catch (e) { fail(e.code === 'ENOENT' ? 'no such file: ' + f : 'could not read ' + f + ': ' + e.message); }
+}
+
 try {
   const size = file === '-' ? 0 : statSync(file).size;
   let shown = 0;
@@ -71,8 +89,7 @@ try {
   const r = parser.finish();
   if (!r.flows.length) fail('no IP traffic found');
 
-  const dynDns = Triage.parseDomains(readFileSync(new URL('../lists/dynamic-dns.txt', import.meta.url), 'utf8'));
-  const marks = Triage.analyze(Triage.label(r.flows), { names: r.names, dnsSeen: r.meta.dnsSeen, dynDns });
+  const marks = Triage.analyze(Triage.label(r.flows), { names: r.names, dnsSeen: r.meta.dnsSeen, dynDns, intel });
   const convs = new Map();
   for (const f of r.flows) {
     const k = Triage.convKey(f), c = convs.get(k) || { f, n: 0, b: 0, t: marks.get(k) };
@@ -86,6 +103,7 @@ try {
   for (const c of found.slice(0, top)) {
     const name = (r.names[c.f.s] || [])[0];
     console.log(`${String(c.t.score).padStart(4)}  ${c.f.c} -> ${c.f.s}${name ? ' (' + clean(name) + ')' : ''} ${c.f.svc}  ${c.n} session${c.n === 1 ? '' : 's'}, ${bytes(c.b)}\n      ${c.t.tags.map((t) => t.id).join(', ')}`);
+    for (const { hit: h } of c.t.tags) if (h) console.log(`      ${h.what} ${clean(h.value)}: ${clean(h.label)}, ${h.first}${h.last === h.first ? '' : ' to ' + h.last} (${clean(h.source)})`);
   }
   for (const c of r.arp.conflicts) console.log(`\nARP: ${c.ip} is claimed by ${c.macs.length} MAC addresses: ${c.macs.map((m) => m.mac).join(', ')}`);
 

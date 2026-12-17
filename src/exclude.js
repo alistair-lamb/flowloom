@@ -3,7 +3,7 @@
  * Copyright (c) 2026 Alistair Lamb · MIT License · https://github.com/alistair-lamb/flowloom */
 (function (root) {
   'use strict';
-  const { inDomains } = root.FlowloomTriage || require('./triage.js');
+  const { inDomains, KNOWN } = root.FlowloomTriage || require('./triage.js');
 
   const toInt = (ip) => ip.split('.').reduce((a, o) => a * 256 + +o, 0);
   const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
@@ -52,9 +52,10 @@
   }
 
   // Suspicious traffic is never hidden: not when it scores high, and not on weak evidence if any warning tag is set.
-  // A well-known site with a self-signed certificate may be someone in the middle, so that always shows too.
+  // A well-known site with a self-signed certificate may be someone in the middle, so that always shows too,
+  // and so does anything on a threat list.
   function shouldHide(c, verdict, lists, ctx) {
-    if (verdict.level === 'high' || verdict.tags.some((t) => t.id === 'self-signed')) return false;
+    if (verdict.level === 'high' || verdict.tags.some((t) => t.id === 'self-signed' || t.id in KNOWN)) return false;
     const why = match(c, lists, ctx);
     return !!why && !((why === 'claimed' || why === 'owner') && verdict.tags.some((t) => t.warn));
   }

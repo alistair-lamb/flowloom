@@ -47,6 +47,7 @@
   let D = null;
   const S = { metric: 'bytes', scale: 'sqrt', colorBy: 'src', query: '', win: null, extra: { s: 0, v: 0, d: 0 }, sel: null, hover: null, playing: false, hideGroup: false, hideList: false };
   const LISTS = { builtin: null, own: null, ownName: '', owners: FlowloomExclude.parseList($('#list-networks').textContent) };   // what "Hide popular sites" works from
+  const INTEL = { builtin: null, own: null, ownName: '' };   // certificates, addresses and names known to be malicious
   let VIEW = null;  // last computed view: { convs, convMap, graph, mask }
 
   // ------------------------------------------------------------ loading
@@ -203,6 +204,8 @@
     D.listed = Array.from(hidden.values()).filter(Boolean).length;
   }
   async function loadOwnList(file) {
+    if (file.size > 200e6) { toast('That list is too big (200 MB at most)'); return; }
+    if (FlowloomIntel.looksLikeFeed(await file.slice(0, 4000).text())) return loadOwnIntel(file);
     if (file.size > 20e6) { toast('That list is too big (20 MB at most)'); return; }
     const list = FlowloomExclude.parseList(await file.text());
     if (!list.size) { toast('No domains or IP addresses found in ' + file.name, 5000); return; }
@@ -211,26 +214,55 @@
     refreshLists();
     toast(fmtInt(list.size) + (list.size === 1 ? ' entry' : ' entries') + ' from ' + file.name + (list.skipped ? ', ' + fmtInt(list.skipped) + (list.skipped === 1 ? ' line' : ' lines') + ' skipped' : ''), 5000);
   }
-  // The only thing here that ever goes online, and only when asked to. It downloads three text files; nothing is sent.
-  const LISTS_AT = 'https://raw.githubusercontent.com/alistair-lamb/flowloom/main/lists/';
+  // A popular site, or a whole hosting service: too many innocent visitors for its name to mean anything.
+  const broad = (name) => DYN_DNS.has(name) || (!!LISTS.builtin && FlowloomTriage.inDomains(name, LISTS.builtin.domains) && !FlowloomTriage.inDomains(name, DYN_DNS));
+  async function loadOwnIntel(file) {
+    toast('Reading ' + file.name + '…', 60000);
+    await new Promise((res) => setTimeout(res, 30));
+    let feed;
+    try { feed = FlowloomIntel.readFeed(await file.text(), file.name, broad); } catch (e) { toast('Could not read ' + file.name + ': ' + e.message, 6000); return; }
+    if (!feed.size) { toast('No usable addresses, names or certificates in ' + file.name, 5000); return; }
+    INTEL.own = feed; INTEL.ownName = file.name;
+    rejudge();
+    toast(fmtInt(feed.size) + (feed.size === 1 ? ' indicator' : ' indicators') + ' from ' + file.name + intelFound(), 6000);
+  }
+  function intelFound() {
+    const n = D ? Array.from(D.triage.values()).filter((t) => t.tags.some((g) => g.hit)).length : 0;
+    return D ? ', ' + (n ? fmtInt(n) + (n === 1 ? ' conversation matches' : ' conversations match') : 'no matches in this capture') : '';
+  }
+  function rejudge() {
+    if (D) D.triage = judge(D.flows, D.names, D.meta);
+    refreshLists();
+  }
+
+  // The only thing here that ever goes online, and only when asked to (or on the live demo page, which is online anyway).
+  // It downloads four text files; nothing is sent. The threat intel has its own branch, as a robot updates it every day.
+  const GITHUB = 'https://raw.githubusercontent.com/alistair-lamb/flowloom/';
+  const LISTS_AT = GITHUB + 'main/lists/', INTEL_AT = GITHUB + 'intel/intel.json';
+  async function getText(url) {
+    const r = await fetch(url, { cache: 'no-cache', credentials: 'omit', referrerPolicy: 'no-referrer' });
+    if (!r.ok) throw new Error('GitHub answered ' + r.status);
+    return (await r.text()).slice(0, 8e6);
+  }
+  function useIntel(text) {   // keeps what's there if the new one is older or looks wrong
+    const list = FlowloomIntel.read(text);
+    if (list.certs.size < 1000 || list.networks.length < 500) throw new Error('the threat intel looks incomplete');
+    if (!INTEL.builtin || list.updated >= INTEL.builtin.updated) INTEL.builtin = list;
+  }
   async function updateLists() {
     toast('Getting the latest lists from GitHub…', 15000);
     try {
-      const [sites, networks, dyn] = await Promise.all(['top-sites.txt', 'owner-networks.txt', 'dynamic-dns.txt'].map(async (name) => {
-        const r = await fetch(LISTS_AT + name, { cache: 'no-cache', credentials: 'omit', referrerPolicy: 'no-referrer' });
-        if (!r.ok) throw new Error('GitHub answered ' + r.status);
-        return (await r.text()).slice(0, 5e6);
-      }));
+      const [sites, networks, dyn, threats] = await Promise.all([...['top-sites.txt', 'owner-networks.txt', 'dynamic-dns.txt'].map((n) => getText(LISTS_AT + n)), getText(INTEL_AT).catch(() => '')]);
       const a = FlowloomExclude.parseList(sites), b = FlowloomExclude.parseList(networks), c = FlowloomTriage.parseDomains(dyn);
       if (a.domains.size < 5000 || b.ranges.length < 10 || c.size < 300) throw new Error('the lists look incomplete');   // keep the ones that work
+      let fresh = true;
+      try { useIntel(threats); } catch (e) { fresh = false; }
       LISTS.builtin = a; LISTS.owners = b; DYN_DNS = c;
-      LISTS.version = (sites.match(/list version (\d{8})/) || [])[1] || 'latest';
-      if (D) D.triage = judge(D.flows, D.names, D.meta);
-      refreshLists();
-      toast('Lists updated from GitHub (' + LISTS.version.replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3') + ')', 5000);
+      rejudge();
+      toast('Lists updated from GitHub. ' + (fresh ? 'Threat intel from ' + INTEL.builtin.updated + intelFound() : 'The threat intel could not be updated, so the built-in copy stays'), 6000);
     } catch (e) { toast('Could not update the lists: ' + (e instanceof TypeError ? 'no connection to GitHub' : e.message) + '. The built-in ones still work.', 6000); }
   }
-  const judge = (flows, names, meta) => FlowloomTriage.analyze(flows, { names, dnsSeen: meta.dnsSeen, dynDns: DYN_DNS });
+  const judge = (flows, names, meta) => FlowloomTriage.analyze(flows, { names, dnsSeen: meta.dnsSeen, dynDns: DYN_DNS, intel: [INTEL.own, INTEL.builtin].filter(Boolean) });
   function refreshLists() {
     applyLists();
     S.extra = { s: 0, v: 0, d: 0 };
@@ -343,7 +375,7 @@
           }
           case 'host': { const t = textMatcher(v); m = (f) => t(f.name) || t(f.sni) || (!!f.http && f.http.some((h) => t(h.host))) || (!!D.names[f.s] && D.names[f.s].some(t)); break; }
           case 'sni': { const t = textMatcher(v); m = (f) => t(f.sni); break; }
-          case 'cert': { const t = textMatcher(v); m = (f) => !!f.cert && [f.cert.subject, f.cert.issuer, f.cert.sha256, ...f.cert.names].some(t); break; }
+          case 'cert': { const t = textMatcher(v); m = (f) => !!f.cert && [f.cert.subject, f.cert.issuer, f.cert.sha256, f.cert.sha1, ...f.cert.names].some(t); break; }
           case 'ja4': { const t = v.includes('*') ? textMatcher(v) : ((lv) => (s) => !!s && s.startsWith(lv))(v.toLowerCase()); m = (f) => t(f.ja4); break; }
           case 'method': { const lv = v.toUpperCase(); m = (f) => !!f.http && f.http.some((h) => h.method === lv); break; }
           case 'uri': { const t = textMatcher(v); m = (f) => !!f.http && f.http.some((h) => t(h.uri)); break; }
@@ -807,6 +839,7 @@
     }
     parts.push(LISTS.own ? '<button class="chip" id="ownlist" title="Remove your list">' + esc(LISTS.ownName) + ' (' + fmtInt(LISTS.own.size) + ') ✕</button>'
       : '<button class="chip" id="ownlist" aria-haspopup="true">Add your own list</button>');
+    if (INTEL.own) parts.push('<button class="chip" id="ownintel" title="Remove your threat intel">' + esc(INTEL.ownName) + ' (' + fmtInt(INTEL.own.size) + ') ✕</button>');
     if (m.unsupported) parts.push('<span class="err">' + fmtInt(m.unsupported) + (m.unsupported === 1 ? ' frame' : ' frames') + ' could not be decoded</span>');
     if (m.estimated) parts.push('<span title="These logs hold totals per session, so their bytes are spread evenly over each session\'s life">timeline estimated</span>');
     $('#sub').innerHTML = parts.join('');
@@ -814,6 +847,9 @@
 
   // ------------------------------------------------------------ analysis helpers
   const TAG_TEXT = {
+    'known-cert': (t, g) => 'known malicious certificate: ' + g.hit.label,
+    'known-bad': (t, g) => ({ lookup: 'looked up a known bad name: ', name: 'known bad name: ', page: 'known bad page: ' }[g.hit.what] || 'known bad address: ') + g.hit.label,
+    'bad-network': () => 'network on a blocklist',
     periodic: (t) => 'periodic ~' + fmtDur(t.periodic.med),
     jittered: (t) => 'periodic ~' + fmtDur(t.periodic.med) + ', jittered',
     'no-dns': () => 'no DNS lookup',
@@ -830,7 +866,12 @@
   };
   function tagsFor(c) {
     const t = D.triage.get(c.key);
-    return t.tags.map((g) => [g.warn ? 'w' : '', TAG_TEXT[g.id](t)]);
+    return t.tags.map((g) => [g.warn ? 'w' : '', TAG_TEXT[g.id](t, g)]);
+  }
+  function hitText(h) {   // who says so, about what, and when
+    if (h.what === 'network') return h.value + ' belongs to criminals or was hijacked by them, according to ' + h.source + '.';
+    const when = h.first === h.last ? 'on ' + h.first : h.first + ' to ' + h.last;
+    return (h.what === 'certificate' ? 'Listed ' + when : h.value + ', seen ' + when) + '. Source: ' + h.source + '.';
   }
   const TAG_WHY = {
     periodic: 'Sessions start on a steady timer.',
@@ -856,7 +897,7 @@
     if (!t.tags.length) return '';
     const sum = d3.sum(t.tags, (g) => g.points);
     return '<h3>Score</h3><div class="score"><b class="' + t.level + '">' + t.score + '</b><dl>' +
-      t.tags.slice().sort((a, b) => b.points - a.points).map((g) => '<dt>+' + g.points + '</dt><dd>' + esc(TAG_TEXT[g.id](t)) + '<span>' + TAG_WHY[g.id] + '</span></dd>').join('') + '</dl></div>' +
+      t.tags.slice().sort((a, b) => b.points - a.points).map((g) => '<dt>+' + g.points + '</dt><dd>' + esc(TAG_TEXT[g.id](t, g)) + '<span>' + (g.hit ? esc(hitText(g.hit)) : TAG_WHY[g.id]) + '</span></dd>').join('') + '</dl></div>' +
       (sum > 100 ? '<p class="note">Adds up to ' + sum + ', capped at 100.</p>' : '');
   }
   const tagHTML = (t) => t.map(([k, s]) => '<span class="tag ' + k + '">' + esc(s) + '</span>').join('');
@@ -1026,7 +1067,7 @@
       h += certs.slice(0, 3).map((x) => '<dl class="kv"><dt>Subject</dt><dd>' + esc(x.subject || '(empty)') + '</dd><dt>Issuer</dt><dd>' + (x.self ? 'itself (self-signed)' : esc(x.issuer || '(empty)')) + '</dd>' +
         (x.from !== null && x.to !== null ? '<dt>Valid</dt><dd>' + fmtDay(x.from) + ' to ' + fmtDay(x.to) + ' (' + certLife(x) + ')</dd>' : '') +
         (x.names.length ? '<dt>Names</dt><dd>' + x.names.slice(0, 6).map(esc).join('<br>') + (x.names.length > 6 ? '<br>and ' + (x.names.length - 6) + ' more' : '') + '</dd>' : '') +
-        (x.sha256 ? '<dt>SHA-256</dt><dd class="mono">' + esc(x.sha256) + '</dd>' : '') + '</dl>').join('');
+        (x.sha256 ? '<dt>SHA-256</dt><dd class="mono">' + esc(x.sha256) + '</dd>' : '') + (x.sha1 ? '<dt>SHA-1</dt><dd class="mono">' + esc(x.sha1) + '</dd>' : '') + '</dl>').join('');
       if (tlsv) h += '<p class="note">' + tlsv + (certs.length ? '' : fl.some((f) => f.tlsv >= 0x0304) ? '. TLS 1.3 encrypts the certificate, so it can\'t be read.' : '. No certificate seen, most likely a resumed session.') + '</p>';
     }
     if (http.length) {
@@ -1061,6 +1102,7 @@
       '<h3>Hiding what you know</h3><p><b>Hide popular sites</b> removes traffic to 10,000 well-known sites, and to networks only Google, Apple and Microsoft 365 use. <b>Add your own list</b> takes a text file with one entry per line:</p>' +
       '<p><code>example.com</code> <code>10.0.0.0/8</code> <code>203.0.113.7</code> <code>!docs.example.com</code></p>' +
       '<p>Subdomains match too, <code>!</code> means never hide, and <code>#</code> starts a comment. Anything that scores 60 or more stays visible.</p>' +
+      '<h3>Threat intel</h3><p>Certificates, addresses and names are checked against a built-in list' + (INTEL.builtin ? ' from ' + INTEL.builtin.updated : '') + '. The same button takes a ThreatFox export or your own CSV. Sources: Spamhaus DROP © The Spamhaus Project, abuse.ch SSLBL, ESET, Volexity, Zscaler ThreatLabz, Cisco Talos. <a href="https://github.com/alistair-lamb/flowloom/blob/main/lists/intel-sources.md" target="_blank" rel="noopener">Details and licenses</a></p>' +
       '<h3>Try on the demo</h3>' +
       ['score>=40', 'dport:8443', 'sent>1M', 'proto:udp !dport:443', 'host:*google*', 'method:GET'].map((q) => '<p><a href="#" data-act="try" data-q="' + esc(q) + '"><code>' + esc(q) + '</code></a></p>').join('') +
       '<h3>Clicks</h3><p>Hover a band or node to trace it. Click for details. Click an <b>Other</b> node to expand that column. Drag on the timeline to choose a time window, double-click it to clear, ▶ to replay.</p></div>';
@@ -1097,6 +1139,7 @@
   subEl.addEventListener('focusin', (e) => { const el = e.target.closest('[data-tip=l2]'); if (el && D) { const r = el.getBoundingClientRect(); tip.innerHTML = l2TipHTML(); tip.classList.add('on'); placeTip({ clientX: r.left, clientY: r.bottom, target: el }); } });
   subEl.addEventListener('focusout', hideTip);
   subEl.addEventListener('click', (e) => {
+    if (e.target.closest('#ownintel')) { INTEL.own = null; INTEL.ownName = ''; rejudge(); return; }
     if (e.target.closest('#known')) { S.hideList = !S.hideList; S.extra = { s: 0, v: 0, d: 0 }; render({ timeline: true }); }
     if (e.target.closest('#ownlist')) {
       if (!LISTS.own) {
@@ -1104,6 +1147,7 @@
         const at = e.target.getBoundingClientRect(), box = $('#listPop');
         box.style.left = Math.max(8, Math.min(at.left, window.innerWidth - 296)) + 'px';
         box.style.top = at.bottom + 6 + 'px';
+        $('#listAge').textContent = INTEL.builtin ? 'Threat intel here is from ' + INTEL.builtin.updated + '.' : '';
         box.classList.toggle('on');
         return;
       }
@@ -1321,12 +1365,13 @@
       first_seen: new Date(c.first * 1000).toISOString(), last_seen: new Date(c.last * 1000).toISOString(),
       tls_sni: Array.from(new Set(fl.map((f) => f.sni).filter(Boolean))),
       certificates: Array.from(new Map(fl.filter((f) => f.cert).map((f) => [f.cert.sha256, f.cert])).values())
-        .map((x) => ({ subject: x.subject, issuer: x.issuer, self_signed: x.self, not_before: x.from && new Date(x.from * 1000).toISOString(), not_after: x.to && new Date(x.to * 1000).toISOString(), names: x.names, sha256: x.sha256 })),
+        .map((x) => ({ subject: x.subject, issuer: x.issuer, self_signed: x.self, not_before: x.from && new Date(x.from * 1000).toISOString(), not_after: x.to && new Date(x.to * 1000).toISOString(), names: x.names, sha256: x.sha256, sha1: x.sha1 })),
       ja4: Array.from(new Set(fl.map((f) => f.ja4).filter(Boolean))),
       http: fl.flatMap((f) => (f.http || []).map((h) => ({ method: h.method, host: h.host, uri: h.uri }))),
       periodic_interval_s: t.periodic ? +t.periodic.med.toFixed(2) : null,
       flags: tagsFor(c).map((t) => t[1]),
       score: t.score, score_reasons: Object.fromEntries(t.tags.map((g) => [g.id, g.points])),
+      threat_intel: t.tags.filter((g) => g.hit).map((g) => ({ matched: g.hit.what, value: g.hit.value, known_as: g.hit.label, source: g.hit.source, first_seen: g.hit.first, last_seen: g.hit.last })),
     };
   }
   function viewJSON() {
@@ -1403,11 +1448,15 @@
   });
 
   // ------------------------------------------------------------ files
-  const isList = (f) => /\.(txt|csv|list|lst|conf)$/i.test(f.name);
+  async function isList(f) {   // a .json may be threat intel, or a Zeek log
+    return /\.(txt|csv|list|lst|conf)$/i.test(f.name) || (/\.json$/i.test(f.name) && FlowloomIntel.looksLikeFeed(await f.slice(0, 4000).text()));
+  }
   async function openFiles(files) {   // a list and a capture can be dropped together
     const all = Array.from(files);   // the browser empties a drop as soon as this function waits for something
-    for (const f of all.filter(isList).slice(0, 1)) await loadOwnList(f);
-    await loadFiles(all.filter((f) => !isList(f)));
+    const lists = [], rest = [];
+    for (const f of all) ((await isList(f)) ? lists : rest).push(f);
+    for (const f of lists.slice(0, 2)) await loadOwnList(f);   // one of sites to hide, one of threats
+    await loadFiles(rest);
   }
   $('#open').addEventListener('click', () => $('#file').click());
   $('#file').addEventListener('change', (e) => { openFiles(e.target.files).finally(() => { e.target.value = ''; }); });
@@ -1475,6 +1524,15 @@
     $('#sub').innerHTML = '<span>Open or drop a capture or Zeek logs to begin. Everything stays in this browser.</span>';
     detail.innerHTML = helpHTML();
   }
+  async function loadIntel() {
+    try {
+      const r = await unpack('list-threats');
+      if (r) { INTEL.builtin = FlowloomIntel.read(await r.text()); rejudge(); }
+    } catch (e) { /* the viewer works without it */ }
+    if (location.hostname !== 'alistair-lamb.github.io') return;   // the live demo keeps itself up to date
+    try { const was = INTEL.builtin; useIntel(await getText(INTEL_AT)); if (INTEL.builtin !== was) rejudge(); } catch (e) { /* the built-in one still works */ }
+  }
   loadSites();
+  loadIntel();
   loadDemo();
 }
