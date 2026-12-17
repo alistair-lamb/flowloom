@@ -6,9 +6,11 @@
  *
  * Output:
  *   meta   capture summary
- *   flows  one record per transport session (TCP connection, UDP/other exchange)
+ *   flows  one record per transport session (TCP connection, UDP/other exchange);
+ *          tls is 'full' when the whole ClientHello was seen, 'partial' when only some of it was
  *   pk     per-packet columns (flow index, timestamp, wire length, direction)
  *   names  ip -> [hostnames] learned from DNS answers, TLS SNI and HTTP Host
+ *   resolved  the IPs whose name came from a DNS answer
  *   macs   ip -> MAC address (source MACs seen on Ethernet frames)
  */
 (function (root) {
@@ -66,6 +68,24 @@
     const end = Math.min(b.length, o + n);
     for (let i = o; i < end; i++) s += String.fromCharCode(b[i]);
     return s;
+  }
+
+  const HELLO_MAX = 5 + 16384;   // one TLS record
+
+  // Collects the first TLS record a client sends, which can span several packets (post-quantum
+  // key shares no longer fit in one). Works on sequence numbers, so order and repeats don't matter.
+  function newHello(base, need) { return { base, buf: new Uint8Array(need), got: [] }; }
+  function addSegment(h, seq, bytes) {
+    const at = (seq - h.base) | 0;
+    const from = Math.max(0, at), to = Math.min(h.buf.length, at + bytes.length);
+    if (from >= to) return;
+    h.buf.set(bytes.subarray(from - at, to - at), from);
+    h.got.push([from, to]);
+  }
+  function contiguous(h) {
+    let end = 0;
+    for (const [from, to] of h.got.sort((x, y) => x[0] - y[0])) { if (from > end) break; if (to > end) end = to; }
+    return end;
   }
 
   function isServicePort(p) { return p > 0 && (p < 1024 || SERVICE_PORTS.has(p)); }
@@ -260,7 +280,7 @@
         s: clientIsSrc ? dst : src, sp: clientIsSrc ? dport : sport,
         first: ts, last: ts, pc: 0, ps: 0, bc: 0, bs: 0,
         syn: false, fin: false, rst: false, synack: false, peek: 0,
-        sni: null, alpn: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false,
+        sni: null, alpn: null, tls: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null,
       };
       idx = flows.length;
       flows.push(f);
@@ -314,7 +334,7 @@
         const sp = (b[l4] << 8) | b[l4 + 1], dp = (b[l4 + 2] << 8) | b[l4 + 3];
         const doff = (b[l4 + 12] >> 4) * 4;
         const flags = b[l4 + 13];
-        return account(6, src, sp, dst, dp, ts, origLen, flags, l4 + doff, l4end);
+        return account(6, src, sp, dst, dp, ts, origLen, flags, l4 + doff, l4end, undefined, dv.getUint32(l4 + 4));
       }
       if (proto === 17) {
         if (l4 + 8 > end) return account(proto, src, 0, dst, 0, ts, origLen, 0, -1, -1);
@@ -328,7 +348,35 @@
       return account(proto, src, 0, dst, 0, ts, origLen, 0, -1, -1);
     }
 
-    function account(proto, src, sport, dst, dport, ts, origLen, tcpFlags, pay, payEnd, icmpType) {
+    // f.tls becomes 'partial' once a ClientHello starts and 'full' when all of it has been seen.
+    function peekHello(f, seq, pay, payEnd) {
+      if (f.tls === 'full') return false;
+      if (!f.hello) {
+        if (payEnd - pay < 6 || b[pay] !== 0x16 || b[pay + 1] !== 0x03 || b[pay + 5] !== 0x01) {
+          // maybe the second half arriving first: keep a little of what came before any hello
+          if (!f.http) { if (!f.early) f.early = []; if (f.early.length < 4) f.early.push([seq, b.slice(pay, payEnd)]); }
+          return false;
+        }
+        f.tls = 'partial';
+        f.hello = newHello(seq, Math.min(HELLO_MAX, 5 + ((b[pay + 3] << 8) | b[pay + 4])));
+        for (const [q, bytes] of f.early || []) addSegment(f.hello, q, bytes);
+        f.early = null;
+      }
+      const h = f.hello;
+      const d = (seq - h.base) | 0;
+      if (d < 0 || d >= h.buf.length) return false;
+      addSegment(h, seq, b.subarray(pay, payEnd));
+      const have = contiguous(h);
+      const t = parseSNI(h.buf, 0, have);
+      if (t) {
+        if (t.sni && !f.sni) { f.sni = t.sni; learnName(f.s, t.sni, 'sni'); }
+        if (t.alpn) f.alpn = t.alpn;
+      }
+      if (have === h.buf.length) { f.tls = 'full'; f.hello = null; }
+      return true;
+    }
+
+    function account(proto, src, sport, dst, dport, ts, origLen, tcpFlags, pay, payEnd, icmpType, seq) {
       const idx = getFlow(proto, src, sport, dst, dport, ts, tcpFlags);
       const f = flows[idx];
       const c2s = f.c === src && f.cp === sport;
@@ -363,10 +411,7 @@
           }
         } else if (proto === 6 && c2s && f.peek < 40) {
           f.peek++;
-          if (!f.sni && b[pay] === 0x16) {
-            const t = parseSNI(b, pay, payEnd);
-            if (t) { f.sni = t.sni; f.alpn = t.alpn; if (t.sni) learnName(f.s, t.sni, 'sni'); }
-          } else {
+          if (peekHello(f, seq, pay, payEnd)) { /* part of a ClientHello */ } else {
             const h = parseHTTP(b, pay, payEnd);
             if (h) {
               if (!f.http) f.http = [];
@@ -530,9 +575,10 @@
 
     const nameObj = {};
     for (const [ip, m] of names) nameObj[ip] = Array.from(m.keys());
+    const resolved = Array.from(names).filter(([, m]) => Array.from(m.values()).includes('dns')).map(([ip]) => ip);
     const macObj = {};
     for (const [ip, m] of macs) macObj[ip] = m;
-    for (const f of flows) delete f.peek;
+    for (const f of flows) { delete f.peek; delete f.hello; delete f.early; }
     meta.l2 = Object.fromEntries(Array.from(l2).sort((x, y) => y[1] - x[1]));
     const arpOut = { requests: arp.requests, replies: arp.replies, gratuitous: arp.gratuitous, probes: arp.probes, hosts: arp.bind.size, conflicts: [] };
     for (const [ip, m] of arp.bind) {
@@ -540,7 +586,7 @@
     }
 
     return {
-      meta, flows, names: nameObj, macs: macObj, arp: arpOut,
+      meta, flows, names: nameObj, resolved, macs: macObj, arp: arpOut,
       pk: { flow: pkFlow.slice(0, n), ts: pkTs.slice(0, n), len: pkLen.slice(0, n), dir: pkDir.slice(0, n) },
     };
   }

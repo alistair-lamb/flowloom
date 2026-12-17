@@ -39,6 +39,7 @@
     return SERVICES[f.sp] || '';
   }
   const { convKey, isPrivate } = FlowloomTriage;
+  const DYN_DNS = FlowloomTriage.parseDomains($('#list-dyndns').textContent);
   function isGroupIP(ip) {
     return /^(22[4-9]|23\d)\./.test(ip) || ip === '255.255.255.255' || /^ff[0-9a-f]{2}:/i.test(ip);
   }
@@ -146,7 +147,7 @@
       for (const h of [f.name, f.sni, ...(f.http || []).map((x) => x.host)]) if (h) hostNames.set(h, (hostNames.get(h) || 0) + f.bc + f.bs);
     }
     D = {
-      name, meta: r.meta, flows, names, triage: FlowloomTriage.analyze(flows, { names, dnsSeen: r.meta.dnsSeen }), macs: r.macs, arp: r.arp, groupIPs, pk: r.pk, order, tsAt, n,
+      name, meta: r.meta, flows, names, triage: FlowloomTriage.analyze(flows, { names, dnsSeen: r.meta.dnsSeen, dynDns: DYN_DNS }), macs: r.macs, arp: r.arp, groupIPs, pk: r.pk, order, tsAt, n,
       t0: r.meta.start, t1: r.meta.end,
       colSrc: rank((f) => f.c), colSvc: rank((f) => f.svc),
       sugg: {
@@ -723,6 +724,9 @@
   const TAG_TEXT = {
     periodic: (t) => 'periodic ~' + fmtDur(t.periodic.med),
     'no-dns': () => 'no DNS lookup',
+    'no-sni': () => 'TLS, no SNI',
+    'tls-port': () => 'TLS on an unusual port',
+    'dyn-dns': () => 'dynamic DNS',
     upload: () => 'upload heavy',
     http: () => 'cleartext HTTP',
   };
@@ -778,7 +782,7 @@
       '<div class="stat"><div>Conversations</div><b>' + fmtInt(v.convs.length) + '</b></div></div>';
     h += '<h3>Worth a look</h3>';
     const arpRows = arpConflictHTML();
-    h += notable.length || arpRows ? arpRows + notable.map((x) => convRow(x.c)).join('') : '<p class="note">Nothing periodic, unresolved or upload-heavy in this view.</p>';
+    h += notable.length || arpRows ? arpRows + notable.map((x) => convRow(x.c)).join('') : '<p class="note">Nothing in this view looks unusual.</p>';
     h += '<h3>Top conversations by ' + esc({ bytes: 'bytes', sent: 'bytes sent', recv: 'bytes received', packets: 'packets', sessions: 'sessions' }[S.metric]) + '</h3>';
     h += v.convs.slice(0, 15).map((c) => convRow(c)).join('');
     h += '<p class="note" style="margin-top:16px">Hover a band to trace it, click for details. Drag across the timeline to replay a slice of time. <a href="#" data-act="help">Filter syntax</a></p>';

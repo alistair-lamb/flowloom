@@ -32,6 +32,23 @@ assert.deepStrictEqual(ids([flow({ s: '192.168.1.9' })]), [], 'private address')
 assert.deepStrictEqual(ids([flow({ sp: 53, svc: '53/udp', proto: 17 })]), [], 'DNS itself');
 assert.deepStrictEqual(ids([flow({ proto: 1, svc: 'icmp' })]), [], 'ICMP');
 
+// TLS without a server name
+assert.deepStrictEqual(ids([flow({ tls: 'full' })], named), ['no-sni']);
+assert.deepStrictEqual(ids([flow({ tls: 'partial' })], named), [], 'an incomplete hello proves nothing');
+assert.deepStrictEqual(ids([flow({ tls: 'full' }), flow({ tls: 'full', sni: 'example.com' })], named), []);
+assert.deepStrictEqual(ids([flow({ tls: 'full', sp: 587, svc: '587/tcp' })], named), [], 'mail servers often skip it');
+assert.deepStrictEqual(ids([flow({ tls: 'full', s: '10.0.0.9', sp: 4782 })]), [], 'private address');
+
+// TLS on an unusual port
+assert.deepStrictEqual(ids([flow({ tls: 'full', sni: 'example.com', sp: 4782, svc: '4782/tcp' })], named), ['tls-port']);
+assert.deepStrictEqual(ids([flow({ tls: 'full', sni: 'example.com', sp: 8443, svc: '8443/tcp' })], named), []);
+
+// dynamic DNS
+const dynDns = T.parseDomains('# comment\nduckdns.org\n\nDDNS.net\n');
+assert.deepStrictEqual([...dynDns], ['duckdns.org', 'ddns.net']);
+assert.deepStrictEqual(ids([flow()], { names: { '203.0.113.9': ['evil.duckdns.org'] }, dynDns }), ['dyn-dns']);
+assert.deepStrictEqual(ids([flow()], { names: { '203.0.113.9': ['notduckdns.org'] }, dynDns }), [], 'whole labels only');
+
 // upload heavy and cleartext HTTP
 assert.deepStrictEqual(ids([flow({ bc: 2e6, bs: 1e5 })], named), ['upload']);
 assert.deepStrictEqual(ids([flow({ bc: 2e6, bs: 1e6 })], named), []);
@@ -47,7 +64,7 @@ const r = P.parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
 for (const f of r.flows) { f.svc = f.sp + '/' + f.proto; f.grp = f.mcast; }
 const t = T.analyze(r.flows, { names: r.names, dnsSeen: r.meta.dnsSeen });
 const tags = (key) => t.get(key).tags.map((x) => x.id);
-assert.deepStrictEqual(tags('192.168.1.23|203.0.113.66|8443/6'), ['periodic', 'no-dns', 'upload']);
+assert.deepStrictEqual(tags('192.168.1.23|203.0.113.66|8443/6'), ['periodic', 'no-dns', 'no-sni', 'upload']);
 assert.deepStrictEqual(tags('192.168.1.195|203.0.113.151|443/6'), ['periodic', 'upload'], 'the IP camera');
 assert.strictEqual(Array.from(t.values()).filter((x) => x.tags.filter((g) => g.warn).length >= 3).length, 1);
 console.log('all triage tests passed');
