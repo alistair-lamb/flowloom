@@ -158,6 +158,7 @@
         proto: top((f) => f.pn),
         host: Array.from(hostNames).sort((a, b) => b[1] - a[1]).slice(0, 60).map(([k, v]) => ({ v: k, d: fmtBytes(v) })),
         method: top((f) => (f.http ? f.http[0].method : null)),
+        tag: Object.entries(FlowloomTriage.POINTS).map(([v, p]) => ({ v, d: '+' + p })),
       },
     };
     D.sugg.ip = D.sugg.src.concat(D.sugg.dst).slice(0, 60);
@@ -180,6 +181,7 @@
     ['sni', 'TLS server name'], ['method', 'HTTP method'], ['uri', 'HTTP path'], ['ua', 'HTTP user agent'],
     ['bytes>', 'conversation bytes, e.g. bytes>1M'], ['sent>', 'bytes sent by source'], ['recv>', 'bytes received'],
     ['packets>', 'conversation packets'], ['sessions>', 'sessions in conversation'],
+    ['score>', 'triage score, 0 to 100'], ['tag', 'triage tag, e.g. tag:periodic'],
   ];
   const ALIAS = { client: 'src', source: 'src', server: 'dst', dest: 'dst', destination: 'dst', cport: 'sport', service: 'svc', name: 'host', url: 'uri', protocol: 'proto' };
 
@@ -221,24 +223,39 @@
   }
   function unit(n, u) { return n * ({ k: 1e3, m: 1e6, g: 1e9 }[(u || '').toLowerCase()] || 1); }
 
+  function tagMatcher(v) {
+    const id = v.toLowerCase();
+    if (!FlowloomTriage.POINTS[id]) return null;
+    const want = id === 'periodic' ? ['periodic', 'jittered'] : [id];   // "periodic" covers both kinds
+    return (c) => D.triage.get(c.key).tags.some((g) => want.includes(g.id));
+  }
+
   function compileQuery(q) {
     const tokens = (q.match(/(?:[^\s"]+|"[^"]*")+/g) || []);
     const flowGroups = new Map();   // field|neg -> [matchers]
     const convTests = [];
+    const tagTests = [];            // repeated tag: terms mean either, like any other field
     const errors = [];
     for (let tok of tokens) {
       let neg = false;
       if (tok[0] === '!' || (tok[0] === '-' && tok.length > 1 && !/^-\d/.test(tok))) { neg = true; tok = tok.slice(1); }
       tok = tok.replace(/"/g, '');
       if (!tok) continue;
-      const num = tok.match(/^(bytes|sent|recv|received|packets|pkts|sessions)(>=|<=|>|<|=)(\d+(?:\.\d+)?)([kmg]?)b?$/i);
+      const num = tok.match(/^(bytes|sent|recv|received|packets|pkts|sessions|score)(>=|<=|>|<|=)(\d+(?:\.\d+)?)([kmg]?)b?$/i);
       if (num) {
         const key = { received: 'recv', pkts: 'packets' }[num[1].toLowerCase()] || num[1].toLowerCase();
         const val = unit(+num[3], num[4]);
         const op = num[2];
-        const get = (c) => key === 'bytes' ? c.bc + c.bs : key === 'sent' ? c.bc : key === 'recv' ? c.bs : key === 'packets' ? c.pc + c.ps : c.n;
+        const get = (c) => key === 'bytes' ? c.bc + c.bs : key === 'sent' ? c.bc : key === 'recv' ? c.bs : key === 'packets' ? c.pc + c.ps : key === 'score' ? D.triage.get(c.key).score : c.n;
         const cmp = { '>': (a) => a > val, '<': (a) => a < val, '>=': (a) => a >= val, '<=': (a) => a <= val, '=': (a) => a === val }[op];
         convTests.push(neg ? (c) => !cmp(get(c)) : (c) => cmp(get(c)));
+        continue;
+      }
+      const tag = tok.match(/^tag:(.+)$/i);
+      if (tag) {
+        const t = tagMatcher(tag[1]);
+        if (!t) { errors.push('Unknown tag “' + tag[1] + '”'); continue; }
+        if (neg) convTests.push((c) => !t(c)); else tagTests.push(t);
         continue;
       }
       const kv = tok.match(/^([a-z]+):(.+)$/i);
@@ -277,6 +294,7 @@
       if (!flowGroups.has(key)) flowGroups.set(key, { neg, ms: [] });
       flowGroups.get(key).ms.push(m);
     }
+    if (tagTests.length) convTests.push((c) => tagTests.some((t) => t(c)));
     const groups = Array.from(flowGroups.values());
     return {
       errors,
@@ -736,6 +754,29 @@
     const t = D.triage.get(c.key);
     return t.tags.map((g) => [g.warn ? 'w' : '', TAG_TEXT[g.id](t)]);
   }
+  const TAG_WHY = {
+    periodic: 'Sessions start on a steady timer.',
+    jittered: 'Sessions start on a timer with random jitter.',
+    'no-dns': 'The address was contacted without looking up a name first.',
+    'no-sni': 'The client never said which site it wanted. Browsers almost always do.',
+    'tls-port': 'Encrypted traffic on a port that rarely carries it.',
+    'dyn-dns': 'Anyone can point a free hostname here at their own machine.',
+    upload: 'Over 1 MB sent, and more than three times what came back.',
+    'same-size': 'Nearly every session sent the same small amount.',
+    http: 'Requests are readable on the wire.',
+  };
+  function scorePill(c) {
+    const t = D.triage.get(c.key);
+    return t.tags.some((g) => g.warn) ? '<span class="tag s ' + t.level + '" title="Score out of 100">' + t.score + '</span>' : '';
+  }
+  function scoreHTML(c) {
+    const t = D.triage.get(c.key);
+    if (!t.tags.length) return '';
+    const sum = d3.sum(t.tags, (g) => g.points);
+    return '<h3>Score</h3><div class="score"><b class="' + t.level + '">' + t.score + '</b><dl>' +
+      t.tags.slice().sort((a, b) => b.points - a.points).map((g) => '<dt>+' + g.points + '</dt><dd>' + esc(TAG_TEXT[g.id](t)) + '<span>' + TAG_WHY[g.id] + '</span></dd>').join('') + '</dl></div>' +
+      (sum > 100 ? '<p class="note">Adds up to ' + sum + ', capped at 100.</p>' : '');
+  }
   const tagHTML = (t) => t.map(([k, s]) => '<span class="tag ' + k + '">' + esc(s) + '</span>').join('');
   function convLabel(c) {
     return c.c + ' → ' + (c.name || c.s) + ' :' + c.svc;
@@ -744,7 +785,7 @@
     const color = S.colorBy === 'src' ? (D.colSrc.get(c.c) || 0) : (D.colSvc.get(c.svc) || 0);
     return '<div class="row" data-conv="' + esc(c.key) + '"><span class="sw" style="background:var(--c' + color + ')"></span>' +
       '<div class="m"><div>' + esc(convLabel(c)) + '</div><div>' + (extraSub || (fmtInt(c.n) + (c.n === 1 ? ' session · ↑ ' : ' sessions · ↑ ') + fmtBytes(c.bc) + ' ↓ ' + fmtBytes(c.bs))) + '</div>' +
-      '<div>' + tagHTML(tagsFor(c)) + '</div></div><div class="v">' + fmtMetric(c.v) + '</div></div>';
+      '<div>' + scorePill(c) + tagHTML(tagsFor(c)) + '</div></div><div class="v">' + fmtMetric(c.v) + '</div></div>';
   }
 
   // ------------------------------------------------------------ detail panel
@@ -771,8 +812,9 @@
 
   function overviewHTML() {
     const v = VIEW;
-    const notable = v.convs.map((c) => ({ c, t: tagsFor(c).filter((x) => x[0] === 'w') }))
-      .filter((x) => x.t.length).sort((a, b) => b.t.length - a.t.length || b.c.bc - a.c.bc).slice(0, 6);
+    const flagged = v.convs.map((c) => ({ c, t: D.triage.get(c.key) })).filter((x) => x.t.tags.some((g) => g.warn))
+      .sort((a, b) => b.t.score - a.t.score || b.c.bc - a.c.bc);
+    const notable = flagged.slice(0, 8);
     const bc = d3.sum(v.convs, (c) => c.bc), bs = d3.sum(v.convs, (c) => c.bs);
     const hosts = new Set(v.convs.map((c) => c.c)).size;
     let h = '<h2>' + (S.win ? 'Time window' : 'Capture overview') + '</h2>' +
@@ -785,6 +827,7 @@
     h += '<h3>Worth a look</h3>';
     const arpRows = arpConflictHTML();
     h += notable.length || arpRows ? arpRows + notable.map((x) => convRow(x.c)).join('') : '<p class="note">Nothing in this view looks unusual.</p>';
+    if (flagged.length > notable.length) h += '<p class="note">' + fmtInt(flagged.length - notable.length) + ' more. <a href="#" data-act="more">Show only conversations that score 15 or higher</a></p>';
     h += '<h3>Top conversations by ' + esc({ bytes: 'bytes', sent: 'bytes sent', recv: 'bytes received', packets: 'packets', sessions: 'sessions' }[S.metric]) + '</h3>';
     h += v.convs.slice(0, 15).map((c) => convRow(c)).join('');
     h += '<p class="note" style="margin-top:16px">Hover a band to trace it, click for details. Drag across the timeline to replay a slice of time. <a href="#" data-act="help">Filter syntax</a></p>';
@@ -857,12 +900,13 @@
     let h = '<button class="back" data-act="overview">← Overview</button>';
     h += '<h2 class="mono" style="font-size:14px">' + esc(c.c) + ' → ' + esc(c.s) + ' : ' + esc(c.svc) + '</h2>';
     h += '<div class="kicker">' + esc(names[0] || (isMulticast(c.s) ? 'multicast / broadcast' : 'no hostname seen')) + (c.sname ? ' · ' + esc(c.sname) : '') + '</div>';
-    h += '<div>' + tagHTML(tagsFor(c)) + '</div>';
+    h += '<div>' + scorePill(c) + tagHTML(tagsFor(c)) + '</div>';
     h += '<div class="grid" style="margin-top:10px">' +
       '<div class="stat"><div>Sent ↑</div><b>' + fmtBytes(c.bc) + '</b></div>' +
       '<div class="stat"><div>Received ↓</div><b>' + fmtBytes(c.bs) + '</b></div>' +
       '<div class="stat"><div>Packets ↑ / ↓</div><b>' + fmtInt(c.pc) + ' / ' + fmtInt(c.ps) + '</b></div>' +
       '<div class="stat"><div>Sessions</div><b>' + fmtInt(c.n) + '</b></div></div>';
+    h += scoreHTML(c);
     if (per) {
       const span = (D.t1 - D.t0) || 1;
       const maxB = d3.max(fl, (f) => f.bc + f.bs);
@@ -908,9 +952,10 @@
       '<p><code>host:*google*</code> <code>sni:api.github.com</code> <code>method:POST</code> <code>uri:*firmware*</code></p>' +
       '<p><code>proto:udp</code> <code>!proto:icmp</code> <code>!dst:239.255.255.250</code></p>' +
       '<p>Size tests work on whole conversations: <code>bytes&gt;1M</code> <code>sent&gt;500k</code> <code>sessions&gt;=10</code></p>' +
+      '<p>So do scores and tags: <code>score&gt;=60</code> <code>tag:periodic</code> <code>!tag:http</code>. Tags: ' + Object.keys(FlowloomTriage.POINTS).map((x) => '<code>' + x + '</code>').join(' ') + '</p>' +
       '<p>A bare word searches addresses, names, SNI, HTTP hosts and paths.</p>' +
       '<h3>Try on the demo</h3>' +
-      ['dport:8443', 'sent>1M', 'proto:udp !dport:443', 'host:*google*', 'method:GET'].map((q) => '<p><a href="#" data-act="try" data-q="' + esc(q) + '"><code>' + esc(q) + '</code></a></p>').join('') +
+      ['score>=40', 'dport:8443', 'sent>1M', 'proto:udp !dport:443', 'host:*google*', 'method:GET'].map((q) => '<p><a href="#" data-act="try" data-q="' + esc(q) + '"><code>' + esc(q) + '</code></a></p>').join('') +
       '<h3>Clicks</h3><p>Hover a band or node to trace it. Click for details. Click an <b>Other</b> node to expand that column. Drag on the timeline to choose a time window, double-click it to clear, ▶ to replay.</p></div>';
   }
 
@@ -923,6 +968,7 @@
     if (act === 'overview') { S.sel = null; applyFocus(); refreshDetail(); }
     else if (act === 'help') select({ type: 'help' });
     else if (act === 'try') setQuery(a.dataset.q);
+    else if (act === 'more') addToken('score>=15');
     else if (act === 'include' || act === 'exclude') addToken((act === 'exclude' ? '!' : '') + a.dataset.f + ':' + a.dataset.v);
     else if (act === 'include-conv' || act === 'exclude-conv') {
       const c = VIEW.convMap.get(a.dataset.k);
@@ -1144,15 +1190,16 @@
   // ------------------------------------------------------------ export
   function convJSON(c) {
     const fl = c.flows.map((i) => D.flows[i]);
-    const per = D.triage.get(c.key).periodic;
+    const t = D.triage.get(c.key);
     return {
       source: c.c, destination: c.s, destination_names: D.names[c.s] || [], service: c.svc, protocol: c.pn, port: c.sp,
       sessions: c.n, bytes_sent: c.bc, bytes_received: c.bs, packets_sent: c.pc, packets_received: c.ps,
       first_seen: new Date(c.first * 1000).toISOString(), last_seen: new Date(c.last * 1000).toISOString(),
       tls_sni: Array.from(new Set(fl.map((f) => f.sni).filter(Boolean))),
       http: fl.flatMap((f) => (f.http || []).map((h) => ({ method: h.method, host: h.host, uri: h.uri }))),
-      periodic_interval_s: per ? +per.med.toFixed(2) : null,
+      periodic_interval_s: t.periodic ? +t.periodic.med.toFixed(2) : null,
       flags: tagsFor(c).map((t) => t[1]),
+      score: t.score, score_reasons: Object.fromEntries(t.tags.map((g) => [g.id, g.points])),
     };
   }
   function viewJSON() {
