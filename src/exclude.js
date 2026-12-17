@@ -40,20 +40,22 @@
   }
 
   // Why a conversation may be hidden: 'ip', 'dns' (every name of the address is listed and one came from DNS),
-  // 'claimed' (the names only came from the client's own SNI or Host header, which it can fake), or null.
+  // 'claimed' (the names only came from the client's own SNI or Host header, which it can fake), 'owner' (no name,
+  // but the network belongs to a company that doesn't rent it out), or null. ctx.owners is that list of networks.
   function match(c, lists, ctx) {
     const names = ctx.names[c.s] || [];
     if (lists.some((l) => l.keep.size && (l.keep.has(c.s) || names.some((n) => inDomains(n, l.keep))))) return null;
     if (lists.some((l) => ipListed(c.s, l) || ipListed(c.c, l))) return 'ip';
-    if (!names.length || !names.every((n) => lists.some((l) => inDomains(n, l.domains)))) return null;
+    if (!names.length) return ctx.owners && ipListed(c.s, ctx.owners) ? 'owner' : null;
+    if (!names.every((n) => lists.some((l) => inDomains(n, l.domains)))) return null;
     return ctx.resolved.has(c.s) ? 'dns' : 'claimed';
   }
 
-  // Suspicious traffic is never hidden: not when it scores high, and not on a claimed name if any warning tag is set.
+  // Suspicious traffic is never hidden: not when it scores high, and not on weak evidence if any warning tag is set.
   function shouldHide(c, verdict, lists, ctx) {
     if (verdict.level === 'high') return false;
     const why = match(c, lists, ctx);
-    return !!why && !(why === 'claimed' && verdict.tags.some((t) => t.warn));
+    return !!why && !((why === 'claimed' || why === 'owner') && verdict.tags.some((t) => t.warn));
   }
 
   const api = { parseList, match, shouldHide };

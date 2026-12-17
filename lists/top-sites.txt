@@ -109,6 +109,7 @@
 51.la
 51cto.com
 51job.com
+53.com
 53kf.com
 56.com
 58.com
@@ -372,6 +373,7 @@ airfrance.fr
 airliners.net
 airliquide.com
 airnow.gov
+airtel.in
 aisnet.org
 aist.go.jp
 aiv-cdn.net
@@ -614,7 +616,6 @@ app.com
 app.google
 appcenter.ms
 appdomain.cloud
-appfolio.com
 apple-cloudkit.com
 apple-dns.net
 apple.com
@@ -1271,6 +1272,7 @@ britannica.com
 britishairways.com
 britishcouncil.org
 britishmuseum.org
+brivo.com
 broadcom.com
 broadinstitute.org
 broadway.com
@@ -1493,6 +1495,7 @@ casalemedia.com
 case.edu
 casetext.com
 cash.app
+cashify.in
 casino50.com
 casinotest2.com
 casio.com
@@ -3605,7 +3608,6 @@ googlesource.com
 googlesyndication.com
 googletagmanager.com
 googletagservices.com
-googleusercontent.com
 googlevideo.com
 goop.com
 goope.jp
@@ -5217,7 +5219,6 @@ madrid.es
 madrid.org
 maersk.com
 maff.go.jp
-magazineluiza.com.br
 magcloud.com
 magento.com
 magnific.com
@@ -5815,7 +5816,6 @@ nameshift.com
 namesilo.com
 nami.org
 namu.wiki
-nanit.com
 nanowrimo.org
 nap.edu
 napster.com
@@ -6648,7 +6648,6 @@ phoronix.com
 photo.net
 photobucket.com
 photopea.com
-photoroom.com
 photoshelter.com
 php-editors.com
 php-fig.org
@@ -7620,7 +7619,6 @@ shapeways.com
 share.google
 shareasale.com
 sharefile.com
-sharepoint.com
 sharethis.com
 shaw.ca
 shawcable.net
@@ -7725,7 +7723,6 @@ siteorigin.com
 sitepoint.com
 siu.edu
 sixflags.com
-sixt.com
 sizzling-hot-deluxe-777.com
 sizzling-hot-deluxe-slot.com
 sizzling-hot-za-darmo.com
@@ -8745,6 +8742,7 @@ tv.com
 tv2.dk
 tv2.no
 tv5monde.com
+tver.jp
 tvguide.com
 tvline.com
 tvn24.pl
@@ -9353,6 +9351,7 @@ vk.com
 vk.me
 vk.ru
 vkontakte.ru
+vkplay.ru
 vkuserphoto.ru
 vkvideo.ru
 vlaanderen.be
@@ -9365,6 +9364,7 @@ voanews.com
 voc.com.cn
 vocabulary.com
 vocal.media
+vodacom.co.za
 vodafone.co.uk
 vodafone.com
 vodafone.cz

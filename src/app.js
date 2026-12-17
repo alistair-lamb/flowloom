@@ -50,7 +50,7 @@
   // ------------------------------------------------------------ state
   let D = null;
   const S = { metric: 'bytes', scale: 'sqrt', colorBy: 'src', query: '', win: null, extra: { s: 0, v: 0, d: 0 }, sel: null, hover: null, playing: false, hideGroup: false, hideList: false };
-  const LISTS = { builtin: null, own: null, ownName: '' };   // what "Hide popular sites" works from
+  const LISTS = { builtin: null, own: null, ownName: '', owners: FlowloomExclude.parseList($('#list-networks').textContent) };   // what "Hide popular sites" works from
   let VIEW = null;  // last computed view: { convs, convMap, graph, mask }
 
   // ------------------------------------------------------------ loading
@@ -180,9 +180,10 @@
     if (!D) return;
     const lists = [LISTS.builtin, LISTS.own].filter(Boolean);
     const hidden = new Map();
+    const ctx = { names: D.names, resolved: D.resolved, owners: LISTS.owners };
     for (const f of D.flows) {
       const key = convKey(f);
-      if (!hidden.has(key)) hidden.set(key, !f.grp && FlowloomExclude.shouldHide(f, D.triage.get(key), lists, D));
+      if (!hidden.has(key)) hidden.set(key, !f.grp && FlowloomExclude.shouldHide(f, D.triage.get(key), lists, ctx));
       f.listed = hidden.get(key);
     }
     D.listed = Array.from(hidden.values()).filter(Boolean).length;
@@ -764,7 +765,7 @@
       parts.push('<button class="chip" id="bcast" aria-pressed="' + S.hideGroup + '" title="' + nGroup + ' broadcast and multicast sessions (subnet broadcast, SSDP, mDNS…)">' + (S.hideGroup ? 'Broadcast hidden' : 'Hide broadcast') + '</button>');
     }
     if (D.listed || LISTS.own) {
-      parts.push('<button class="chip" id="known" aria-pressed="' + S.hideList + '" title="' + fmtInt(D.listed) + ' conversations match ' + (LISTS.own ? 'your list or ' : '') + 'the built-in list of 10,000 popular sites. Anything that scores 60 or more stays visible.">' +
+      parts.push('<button class="chip" id="known" aria-pressed="' + S.hideList + '" title="' + fmtInt(D.listed) + ' conversations match ' + (LISTS.own ? 'your list or ' : '') + 'the built-in lists: 10,000 popular sites, plus Google, Apple and Microsoft 365 networks. Anything that scores 60 or more stays visible.">' +
         (S.hideList ? 'Hidden by list (' + fmtInt(D.listed) + ')' : 'Hide popular sites') + '</button>');
     }
     parts.push(LISTS.own ? '<button class="chip" id="ownlist" title="Remove your list">' + esc(LISTS.ownName) + ' (' + fmtInt(LISTS.own.size) + ') ✕</button>'
@@ -989,7 +990,7 @@
       '<p>Size tests work on whole conversations: <code>bytes&gt;1M</code> <code>sent&gt;500k</code> <code>sessions&gt;=10</code></p>' +
       '<p>So do scores and tags: <code>score&gt;=60</code> <code>tag:periodic</code> <code>!tag:http</code>. Tags: ' + Object.keys(FlowloomTriage.POINTS).map((x) => '<code>' + x + '</code>').join(' ') + '</p>' +
       '<p>A bare word searches addresses, names, SNI, HTTP hosts and paths.</p>' +
-      '<h3>Hiding what you know</h3><p><b>Hide popular sites</b> removes traffic to 10,000 well-known sites. <b>Add your own list</b> takes a text file with one entry per line:</p>' +
+      '<h3>Hiding what you know</h3><p><b>Hide popular sites</b> removes traffic to 10,000 well-known sites, and to networks only Google, Apple and Microsoft 365 use. <b>Add your own list</b> takes a text file with one entry per line:</p>' +
       '<p><code>example.com</code> <code>10.0.0.0/8</code> <code>203.0.113.7</code> <code>!docs.example.com</code></p>' +
       '<p>Subdomains match too, <code>!</code> means never hide, and <code>#</code> starts a comment. Anything that scores 60 or more stays visible.</p>' +
       '<h3>Try on the demo</h3>' +

@@ -25,6 +25,16 @@ assert.strictEqual(why([], { s: '198.51.101.0' }), null);
 assert.strictEqual(why([], { c: '198.51.100.3' }), 'ip', 'source side too');
 assert.strictEqual(why([], { s: '2001:db8::1' }), 'ip');
 
+// networks only their owner uses: a fallback for connections without a name
+const owners = X.parseList(fs.readFileSync(__dirname + '/../lists/owner-networks.txt', 'utf8'));
+assert.strictEqual(owners.skipped, 0);
+const own = (s, names = {}) => X.match({ c: '10.0.0.5', s }, [L], { names, resolved: new Set(), owners });
+assert.strictEqual(own('142.251.45.14'), 'owner');
+assert.strictEqual(own('17.57.144.119'), 'owner');
+assert.strictEqual(own('142.251.210.142', { '142.251.210.142': ['script.google.com'] }), null, 'a name outranks the network');
+for (const rented of ['34.64.0.1', '104.18.32.47', '151.101.2.137', '3.5.140.2', '20.50.2.1']) assert.strictEqual(own(rented), null, rented);
+assert.strictEqual(X.shouldHide({ c: '10.0.0.5', s: '142.251.45.14' }, { level: 'low', tags: [{ warn: true }] }, [L], { names: {}, resolved: new Set(), owners }), false);
+
 // suspicious traffic stays visible
 const verdict = (level, warn) => ({ level, tags: warn ? [{ id: 'x', warn: true }] : [] });
 const hide = (v, resolved) => X.shouldHide(conv(), v, [L], ctx(['example.com'], resolved));
@@ -40,5 +50,5 @@ const dyn = fs.readFileSync(__dirname + '/../lists/dynamic-dns.txt', 'utf8').spl
 assert.strictEqual(S.domains.size, 10000);
 assert.strictEqual(S.skipped, 0);
 assert(S.keep.has('docs.google.com'));
-for (const d of ['github.com', 'dropbox.com', 'discord.com', 'amazonaws.com', 'cloudfront.net', 'workers.dev', ...dyn]) assert(!S.domains.has(d), d + ' must not be hidden');
+for (const d of ['googleusercontent.com', 'sharepoint.com', 'github.com', 'dropbox.com', 'discord.com', 'amazonaws.com', 'cloudfront.net', 'workers.dev', ...dyn]) assert(!S.domains.has(d), d + ' must not be hidden');
 console.log('all exclusion list tests passed');
