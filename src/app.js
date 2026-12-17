@@ -39,7 +39,7 @@
     return SERVICES[f.sp] || '';
   }
   const { convKey, isPrivate } = FlowloomTriage;
-  const DYN_DNS = FlowloomTriage.parseDomains($('#list-dyndns').textContent);
+  let DYN_DNS = FlowloomTriage.parseDomains($('#list-dyndns').textContent);
   function isGroupIP(ip) {
     return /^(22[4-9]|23\d)\./.test(ip) || ip === '255.255.255.255' || /^ff[0-9a-f]{2}:/i.test(ip);
   }
@@ -148,7 +148,7 @@
       for (const h of [f.name, f.sni, ...(f.http || []).map((x) => x.host)]) if (h) hostNames.set(h, (hostNames.get(h) || 0) + f.bc + f.bs);
     }
     D = {
-      name, meta: r.meta, flows, names, resolved: new Set(r.resolved), listed: 0, triage: FlowloomTriage.analyze(flows, { names, dnsSeen: r.meta.dnsSeen, dynDns: DYN_DNS }), macs: r.macs, arp: r.arp, groupIPs, pk: r.pk, order, tsAt, n,
+      name, meta: r.meta, flows, names, resolved: new Set(r.resolved), listed: 0, triage: judge(flows, names, r.meta), macs: r.macs, arp: r.arp, groupIPs, pk: r.pk, order, tsAt, n,
       t0: r.meta.start, t1: r.meta.end,
       colSrc: rank((f) => f.c), colSvc: rank((f) => f.svc),
       sugg: {
@@ -217,6 +217,26 @@
     refreshLists();
     toast(fmtInt(list.size) + (list.size === 1 ? ' entry' : ' entries') + ' from ' + file.name + (list.skipped ? ', ' + fmtInt(list.skipped) + (list.skipped === 1 ? ' line' : ' lines') + ' skipped' : ''), 5000);
   }
+  // The only thing here that ever goes online, and only when asked to. It downloads three text files; nothing is sent.
+  const LISTS_AT = 'https://raw.githubusercontent.com/alistair-lamb/flowloom/main/lists/';
+  async function updateLists() {
+    toast('Getting the latest lists from GitHub…', 15000);
+    try {
+      const [sites, networks, dyn] = await Promise.all(['top-sites.txt', 'owner-networks.txt', 'dynamic-dns.txt'].map(async (name) => {
+        const r = await fetch(LISTS_AT + name, { cache: 'no-cache', credentials: 'omit', referrerPolicy: 'no-referrer' });
+        if (!r.ok) throw new Error('GitHub answered ' + r.status);
+        return (await r.text()).slice(0, 5e6);
+      }));
+      const a = FlowloomExclude.parseList(sites), b = FlowloomExclude.parseList(networks), c = FlowloomTriage.parseDomains(dyn);
+      if (a.domains.size < 5000 || b.ranges.length < 10 || c.size < 300) throw new Error('the lists look incomplete');   // keep the ones that work
+      LISTS.builtin = a; LISTS.owners = b; DYN_DNS = c;
+      LISTS.version = (sites.match(/list version (\d{8})/) || [])[1] || 'latest';
+      if (D) D.triage = judge(D.flows, D.names, D.meta);
+      refreshLists();
+      toast('Lists updated from GitHub (' + LISTS.version.replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3') + ')', 5000);
+    } catch (e) { toast('Could not update the lists: ' + (e instanceof TypeError ? 'no connection to GitHub' : e.message) + '. The built-in ones still work.', 6000); }
+  }
+  const judge = (flows, names, meta) => FlowloomTriage.analyze(flows, { names, dnsSeen: meta.dnsSeen, dynDns: DYN_DNS });
   function refreshLists() {
     applyLists();
     S.extra = { s: 0, v: 0, d: 0 };
@@ -791,7 +811,7 @@
         (S.hideList ? 'Hidden by list (' + fmtInt(D.listed) + ')' : 'Hide popular sites') + '</button>');
     }
     parts.push(LISTS.own ? '<button class="chip" id="ownlist" title="Remove your list">' + esc(LISTS.ownName) + ' (' + fmtInt(LISTS.own.size) + ') ✕</button>'
-      : '<button class="chip" id="ownlist" title="A text file with one domain, IP address or range per line. It stays in this browser.">Add your own list</button>');
+      : '<button class="chip" id="ownlist" aria-haspopup="true">Add your own list</button>');
     if (m.unsupported) parts.push('<span class="err">' + fmtInt(m.unsupported) + ' frames could not be decoded</span>');
     $('#sub').innerHTML = parts.join('');
   }
@@ -1083,7 +1103,14 @@
   subEl.addEventListener('click', (e) => {
     if (e.target.closest('#known')) { S.hideList = !S.hideList; S.extra = { s: 0, v: 0, d: 0 }; render({ timeline: true }); }
     if (e.target.closest('#ownlist')) {
-      if (!LISTS.own) { $('#listfile').click(); return; }
+      if (!LISTS.own) {
+        e.stopPropagation();
+        const at = e.target.getBoundingClientRect(), box = $('#listPop');
+        box.style.left = Math.max(8, Math.min(at.left, window.innerWidth - 296)) + 'px';
+        box.style.top = at.bottom + 6 + 'px';
+        box.classList.toggle('on');
+        return;
+      }
       LISTS.own = null; LISTS.ownName = '';
       refreshLists();
     }
@@ -1394,6 +1421,11 @@
   }
   $('#open').addEventListener('click', () => $('#file').click());
   $('#file').addEventListener('change', (e) => { openFile(e.target.files[0]); e.target.value = ''; });
+  document.addEventListener('click', () => $('#listPop').classList.remove('on'));
+  $('#listPop').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b) { if (b.dataset.l === 'file') $('#listfile').click(); else updateLists(); }
+  });
   $('#listfile').addEventListener('change', (e) => { if (e.target.files[0]) loadOwnList(e.target.files[0]); e.target.value = ''; });
   const dropOv = $('#dropOv');
   let dragDepth = 0;
