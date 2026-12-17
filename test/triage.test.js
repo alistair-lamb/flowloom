@@ -5,7 +5,7 @@ const T = require('../src/triage.js');
 
 // a minimal session, as the viewer hands them to triage
 const flow = (o) => Object.assign({ c: '10.0.0.5', s: '203.0.113.9', sp: 443, proto: 6, svc: '443/tcp', grp: false, first: 0, bc: 500, bs: 500, sni: null, http: null }, o);
-const every = (gap, n, o) => Array.from({ length: n }, (_, i) => flow(Object.assign({ first: i * gap }, o)));
+const every = (gap, n, o) => Array.from({ length: n }, (_, i) => flow(Object.assign({ first: i * gap, bc: 300 * (i + 1) }, o)));   // growing sizes, so only timing counts
 const ids = (flows, ctx) => {
   const r = T.analyze(flows, Object.assign({ names: {}, dnsSeen: true }, ctx));
   assert.strictEqual(r.size, 1, 'expected one conversation');
@@ -18,10 +18,24 @@ assert.deepStrictEqual(ids(every(60, 5), named), ['periodic']);
 assert.deepStrictEqual(ids(every(60, 4), named), [], 'four sessions are too few');
 assert.deepStrictEqual(ids(every(1, 20), named), [], 'gaps under two seconds are bursts, not beacons');
 assert.deepStrictEqual(ids(every(60, 10, { grp: true }), named), [], 'broadcast is periodic by design');
+const JITTER = [-.7, .3, .9, -.2, .5, -1, .1, -.5, .8, -.3, .6, -.8];   // fixed, so the test never flickers
+const jittered = (j, n = 12) => { let t = 0; return JITTER.slice(0, n - 1).reduce((s, x) => s.concat(t += 60 * (1 + x * j)), [0]); };
+const beacon = (j, n, o) => jittered(j, n).map((first) => flow(Object.assign({ first }, o)));
+assert.strictEqual(T.periodicity(jittered(0.05)).steady, true);
+for (const j of [0.15, 0.2, 0.3, 0.4]) assert.strictEqual(T.periodicity(jittered(j)).steady, false, j * 100 + '% jitter is still a beacon');
+assert.strictEqual(T.periodicity(jittered(0.3, 7)), null, 'too few sessions to be sure');
+const vary = (f, i) => Object.assign(f, { bc: 300 * (i + 1) });
+assert.deepStrictEqual(ids(beacon(0.3).map(vary), named), ['jittered']);
+assert.deepStrictEqual(ids(beacon(0.3, 12, { bs: 2e6 }).map(vary), named), [], 'video chunks');
 assert.strictEqual(T.periodicity([0, 60, 300, 310, 900, 905]), null, 'irregular');
 assert.strictEqual(T.periodicity([240, 0, 180, 60, 120]).med, 60, 'order of sessions does not matter');
 const p = T.periodicity([0, 60, 120, 180, 240, 300, 360, 420, 480, 1000]);
 assert.deepStrictEqual([p.med, p.within, p.of], [60, 8, 9], 'one missed check-in is tolerated');
+
+// same size
+assert.deepStrictEqual(ids([0, 7, 90, 95, 300].map((first) => flow({ first, bc: 700 + first / 10 })), named), ['same-size']);
+assert.deepStrictEqual(ids([0, 7, 90, 95, 300].map((first) => flow({ first, bc: 700 + first * 10 })), named), []);
+assert.deepStrictEqual(ids([0, 7, 90, 95, 300].map((first) => flow({ first, bc: 9000 })), named), [], 'not small');
 
 // no DNS lookup
 assert.deepStrictEqual(ids([flow()]), ['no-dns']);
@@ -64,7 +78,7 @@ const r = P.parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
 for (const f of r.flows) { f.svc = f.sp + '/' + f.proto; f.grp = f.mcast; }
 const t = T.analyze(r.flows, { names: r.names, dnsSeen: r.meta.dnsSeen });
 const tags = (key) => t.get(key).tags.map((x) => x.id);
-assert.deepStrictEqual(tags('192.168.1.23|203.0.113.66|8443/6'), ['periodic', 'no-dns', 'no-sni', 'upload']);
+assert.deepStrictEqual(tags('192.168.1.23|203.0.113.66|8443/6'), ['periodic', 'no-dns', 'no-sni', 'upload', 'same-size']);
 assert.deepStrictEqual(tags('192.168.1.195|203.0.113.151|443/6'), ['periodic', 'upload'], 'the IP camera');
 assert.strictEqual(Array.from(t.values()).filter((x) => x.tags.filter((g) => g.warn).length >= 3).length, 1);
 console.log('all triage tests passed');
