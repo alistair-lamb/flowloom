@@ -159,6 +159,7 @@
         proto: top((f) => f.pn),
         host: Array.from(hostNames).sort((a, b) => b[1] - a[1]).slice(0, 60).map(([k, v]) => ({ v: k, d: fmtBytes(v) })),
         method: top((f) => (f.http ? f.http[0].method : null)),
+        ja4: top((f) => f.ja4),
         tag: Object.entries(FlowloomTriage.POINTS).map(([v, p]) => ({ v, d: '+' + p })),
       },
     };
@@ -208,7 +209,7 @@
     ['src', 'source (client) IP, CIDR or glob'], ['dst', 'destination (server) IP or name'], ['ip', 'either side'],
     ['sport', 'source port'], ['dport', 'destination port, range or list'], ['port', 'either port'],
     ['svc', 'service, e.g. 443/tcp'], ['proto', 'tcp, udp, icmp…'], ['host', 'DNS name, SNI or HTTP Host'],
-    ['sni', 'TLS server name'], ['method', 'HTTP method'], ['uri', 'HTTP path'], ['ua', 'HTTP user agent'],
+    ['sni', 'TLS server name'], ['ja4', 'TLS client fingerprint'], ['method', 'HTTP method'], ['uri', 'HTTP path'], ['ua', 'HTTP user agent'],
     ['bytes>', 'conversation bytes, e.g. bytes>1M'], ['sent>', 'bytes sent by source'], ['recv>', 'bytes received'],
     ['packets>', 'conversation packets'], ['sessions>', 'sessions in conversation'],
     ['score>', 'triage score, 0 to 100'], ['tag', 'triage tag, e.g. tag:periodic'],
@@ -309,6 +310,7 @@
           }
           case 'host': { const t = textMatcher(v); m = (f) => t(f.name) || t(f.sni) || (!!f.http && f.http.some((h) => t(h.host))) || (!!D.names[f.s] && D.names[f.s].some(t)); break; }
           case 'sni': { const t = textMatcher(v); m = (f) => t(f.sni); break; }
+          case 'ja4': { const t = v.includes('*') ? textMatcher(v) : ((lv) => (s) => !!s && s.startsWith(lv))(v.toLowerCase()); m = (f) => t(f.ja4); break; }
           case 'method': { const lv = v.toUpperCase(); m = (f) => !!f.http && f.http.some((h) => h.method === lv); break; }
           case 'uri': { const t = textMatcher(v); m = (f) => !!f.http && f.http.some((h) => t(h.uri)); break; }
           case 'ua': { const t = textMatcher(v); m = (f) => !!f.http && f.http.some((h) => t(h.ua)); break; }
@@ -928,12 +930,17 @@
     return h;
   }
 
+  function ja4Note(id) {
+    const to = new Set(D.flows.filter((f) => f.ja4 === id).map((f) => f.s)).size;
+    return '<span class="note">' + (to === 1 ? 'only used for this destination' : 'used for ' + fmtInt(to) + ' destinations') + '</span>';
+  }
   function convHTML(c, fromPath) {
     if (!c) return null;
     const fl = c.flows.map((i) => D.flows[i]).sort((a, b) => a.first - b.first);
     const per = D.triage.get(c.key).periodic;
     const snis = Array.from(new Set(fl.map((f) => f.sni).filter(Boolean)));
     const alpn = Array.from(new Set(fl.map((f) => f.alpn).filter(Boolean)));
+    const ja4s = Array.from(new Set(fl.map((f) => f.ja4).filter(Boolean)));
     const http = fl.flatMap((f) => f.http || []);
     const dns = fl.flatMap((f) => f.dns || []);
     const names = D.names[c.s] || [];
@@ -960,6 +967,7 @@
       '<dt>Destination</dt><dd class="mono">' + esc(c.s) + '</dd>' +
       (names.length ? '<dt>DNS / names</dt><dd>' + names.map(esc).join('<br>') + '</dd>' : '') +
       (snis.length ? '<dt>TLS SNI</dt><dd>' + snis.map(esc).join('<br>') + '</dd>' : '') +
+      (ja4s.length ? '<dt>JA4</dt><dd class="mono">' + ja4s.slice(0, 6).map((x) => '<a href="#" data-act="ja4" data-v="' + x + '" title="Show everything this client software talked to">' + x + '</a>' + ja4Note(x)).join('') + (ja4s.length > 6 ? '<span class="note">and ' + (ja4s.length - 6) + ' more</span>' : '') + '</dd>' : '') +
       (alpn.length ? '<dt>ALPN</dt><dd>' + alpn.map(esc).join(', ') + '</dd>' : '') +
       '<dt>Protocol</dt><dd>' + esc(c.pn) + (c.sp ? ' port ' + c.sp : '') + '</dd>' +
       '<dt>First seen</dt><dd>' + fmtStamp(new Date(c.first * 1000)) + '</dd>' +
@@ -989,7 +997,7 @@
       '<p>Type <code>field:value</code> pairs. Different fields must all match; repeating a field means either value. Put <code>!</code> in front to exclude.</p>' +
       '<p><code>src:192.168.1.42</code> <code>src:192.168.1.0/24</code> <code>dst:*.github.com</code></p>' +
       '<p><code>dport:443</code> <code>dport:8000-9000</code> <code>port:53,853</code> <code>svc:443/udp</code> <code>svc:https</code></p>' +
-      '<p><code>host:*google*</code> <code>sni:api.github.com</code> <code>method:POST</code> <code>uri:*firmware*</code></p>' +
+      '<p><code>host:*google*</code> <code>sni:api.github.com</code> <code>method:POST</code> <code>uri:*firmware*</code> <code>ja4:t13d1516h2</code></p>' +
       '<p><code>proto:udp</code> <code>!proto:icmp</code> <code>!dst:239.255.255.250</code></p>' +
       '<p>Size tests work on whole conversations: <code>bytes&gt;1M</code> <code>sent&gt;500k</code> <code>sessions&gt;=10</code></p>' +
       '<p>So do scores and tags: <code>score&gt;=60</code> <code>tag:periodic</code> <code>!tag:http</code>. Tags: ' + Object.keys(FlowloomTriage.POINTS).map((x) => '<code>' + x + '</code>').join(' ') + '</p>' +
@@ -1011,6 +1019,7 @@
     if (act === 'overview') { S.sel = null; applyFocus(); refreshDetail(); }
     else if (act === 'help') select({ type: 'help' });
     else if (act === 'try') setQuery(a.dataset.q);
+    else if (act === 'ja4') setQuery('ja4:' + a.dataset.v);
     else if (act === 'more') addToken('score>=15');
     else if (act === 'include' || act === 'exclude') addToken((act === 'exclude' ? '!' : '') + a.dataset.f + ':' + a.dataset.v);
     else if (act === 'include-conv' || act === 'exclude-conv') {
@@ -1245,6 +1254,7 @@
       sessions: c.n, bytes_sent: c.bc, bytes_received: c.bs, packets_sent: c.pc, packets_received: c.ps,
       first_seen: new Date(c.first * 1000).toISOString(), last_seen: new Date(c.last * 1000).toISOString(),
       tls_sni: Array.from(new Set(fl.map((f) => f.sni).filter(Boolean))),
+      ja4: Array.from(new Set(fl.map((f) => f.ja4).filter(Boolean))),
       http: fl.flatMap((f) => (f.http || []).map((h) => ({ method: h.method, host: h.host, uri: h.uri }))),
       periodic_interval_s: t.periodic ? +t.periodic.med.toFixed(2) : null,
       flags: tagsFor(c).map((t) => t[1]),
