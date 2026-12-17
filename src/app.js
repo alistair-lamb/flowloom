@@ -25,7 +25,6 @@
   const fmtClock = d3.timeFormat('%H:%M:%S');
   const fmtStamp = d3.timeFormat('%Y-%m-%d %H:%M:%S');
 
-  const PROTO = { 1: 'icmp', 2: 'igmp', 6: 'tcp', 17: 'udp', 41: 'ipv6', 47: 'gre', 50: 'esp', 51: 'ah', 58: 'icmp6', 89: 'ospf', 132: 'sctp' };
   const SERVICES = {
     20: 'ftp-data', 21: 'ftp', 22: 'ssh', 23: 'telnet', 25: 'smtp', 53: 'dns', 67: 'dhcp', 68: 'dhcp', 69: 'tftp', 80: 'http', 81: 'http-alt',
     88: 'kerberos', 110: 'pop3', 123: 'ntp', 135: 'msrpc', 137: 'netbios-ns', 138: 'netbios-dgm', 139: 'netbios', 143: 'imap', 161: 'snmp',
@@ -38,11 +37,8 @@
     if (f.proto === 17 && f.sp === 443) return 'quic';
     return SERVICES[f.sp] || '';
   }
-  const { convKey, isPrivate } = FlowloomTriage;
+  const { convKey, isPrivate, isGroupIP } = FlowloomTriage;
   let DYN_DNS = FlowloomTriage.parseDomains($('#list-dyndns').textContent);
-  function isGroupIP(ip) {
-    return /^(22[4-9]|23\d)\./.test(ip) || ip === '255.255.255.255' || /^ff[0-9a-f]{2}:/i.test(ip);
-  }
   function isMulticast(ip) {   // broadcast or multicast as seen in this capture
     return isGroupIP(ip) || (!!D && D.groupIPs.has(ip));
   }
@@ -70,13 +66,13 @@
     toast.h = setTimeout(() => t.classList.remove('on'), ms || 3200);
   }
 
-  function parseCapture(buf, onProg) {
+  function parseFiles(files, onProg) {
     const parserSrc = document.getElementById('flowloom-parser').textContent;
-    const workerSrc = parserSrc + '\nself.onmessage=function(e){if(e.data==="ping"){self.postMessage({type:"pong"});return;}' +
-      'try{var r=FlowloomParser.parse(e.data,function(p,n){self.postMessage({type:"progress",p:p,n:n})});' +
-      'self.postMessage({type:"done",r:r},[r.pk.flow.buffer,r.pk.ts.buffer,r.pk.len.buffer,r.pk.dir.buffer]);}' +
+    const workerSrc = parserSrc + '\nself.onmessage=async function(e){if(e.data==="ping"){self.postMessage({type:"pong"});return;}' +
+      'try{var r=await FlowloomOpen.open(e.data,function(p,n){self.postMessage({type:"progress",p:p,n:n})});' +
+      'self.postMessage({type:"done",r:r},Object.values(r.pk).filter(Boolean).map(function(c){return c.buffer}));}' +
       'catch(err){self.postMessage({type:"error",message:String(err&&err.message||err)})}};';
-    const mainThread = () => new Promise((res, rej) => setTimeout(() => { try { res(FlowloomParser.parse(buf, onProg)); } catch (e) { rej(e); } }, 30));
+    const mainThread = () => new Promise((res) => setTimeout(res, 30)).then(() => FlowloomOpen.open(files, onProg));
     let w;
     try { w = new Worker(URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' }))); } catch (e) { return mainThread(); }
     return new Promise((res, rej) => {
@@ -85,7 +81,7 @@
       w.onerror = (e) => { e.preventDefault(); if (!ready) { clearTimeout(fallback); w.terminate(); mainThread().then(res, rej); } else { w.terminate(); rej(new Error('Parser crashed')); } };
       w.onmessage = (e) => {
         const m = e.data;
-        if (m.type === 'pong') { ready = true; clearTimeout(fallback); w.postMessage(buf, [buf]); }
+        if (m.type === 'pong') { ready = true; clearTimeout(fallback); w.postMessage(files); }
         else if (m.type === 'progress') onProg(m.p, m.n);
         else if (m.type === 'done') { w.terminate(); res(m.r); }
         else if (m.type === 'error') { w.terminate(); rej(new Error(m.message)); }
@@ -94,30 +90,28 @@
     });
   }
 
-  async function loadBuffer(buf, name) {
+  async function loadFiles(files) {
+    if (!files.length) return;
     stopPlay();
-    showBusy('Parsing ' + name, 'Reading ' + fmtBytes(buf.byteLength) + '…', 0);
+    const what = files.length > 1 ? files.length + ' files' : files[0].name;
+    showBusy('Reading ' + what, fmtBytes(d3.sum(files, (f) => f.size)), 0);
     try {
-      const r = await parseCapture(buf, (p, n) => showBusy('Parsing ' + name, fmtInt(n) + ' packets · ' + Math.round(p * 100) + '%', p));
+      const r = await parseFiles(files, (p, n) => showBusy('Reading ' + what, fmtInt(n) + (p ? ' packets · ' + Math.round(p * 100) + '%' : ' records'), p));
       if (!r.flows.length) throw new Error(r.meta.packets ? 'No IP traffic found (link types: ' + r.meta.linktypes.join(', ') + ')' : 'The capture contains no packets');
-      prepare(r, name);
+      prepare(r, r.name);
       hideBusy();
     } catch (e) {
       hideBusy();
-      toast('Could not read ' + name + ': ' + e.message, 6000);
+      toast('Could not read ' + what + ': ' + e.message, 6000);
     }
   }
 
   function prepare(r, name) {
-    const flows = r.flows;
+    const flows = FlowloomTriage.label(r.flows);
     const names = r.names;
     for (const f of flows) {
-      f.pn = PROTO[f.proto] || String(f.proto);
-      f.svc = f.proto === 6 || f.proto === 17 ? f.sp + '/' + f.pn : f.pn;
       f.sname = svcName(f);
       f.name = (names[f.s] && names[f.s][0]) || null;
-      // broadcast / multicast: destination MAC group bit, group IP ranges, or x.x.x.255 when there is no MAC to go on
-      f.grp = f.mcast || isGroupIP(f.s) || (!f.l2 && /\.255$/.test(f.s));
     }
     const groupIPs = new Set(flows.filter((f) => f.grp).map((f) => f.s));
     // packet order by time (pcaps are usually sorted already)
@@ -411,12 +405,13 @@
     if (S.win) {
       W = { bc: new Float64Array(flows.length), bs: new Float64Array(flows.length), pc: new Uint32Array(flows.length), ps: new Uint32Array(flows.length) };
       const a = lowerBound(S.win[0]), z = lowerBound(S.win[1]);
-      const { flow, len, dir } = D.pk;
+      const { flow, len, dir, cnt } = D.pk;
       for (let k = a; k < z; k++) {
         const i = D.order ? D.order[k] : k;
         const fi = flow[i];
         if (!mask[fi]) continue;
-        if (dir[i]) { W.bs[fi] += len[i]; W.ps[fi]++; } else { W.bc[fi] += len[i]; W.pc[fi]++; }
+        const k1 = cnt ? cnt[i] : 1;
+        if (dir[i]) { W.bs[fi] += len[i]; W.ps[fi] += k1; } else { W.bc[fi] += len[i]; W.pc[fi] += k1; }
       }
     }
     const convMap = new Map();
@@ -813,6 +808,7 @@
     parts.push(LISTS.own ? '<button class="chip" id="ownlist" title="Remove your list">' + esc(LISTS.ownName) + ' (' + fmtInt(LISTS.own.size) + ') ✕</button>'
       : '<button class="chip" id="ownlist" aria-haspopup="true">Add your own list</button>');
     if (m.unsupported) parts.push('<span class="err">' + fmtInt(m.unsupported) + ' frames could not be decoded</span>');
+    if (m.estimated) parts.push('<span title="These logs hold totals per session, so their bytes are spread evenly over each session\'s life">timeline estimated</span>');
     $('#sub').innerHTML = parts.join('');
   }
 
@@ -1017,7 +1013,7 @@
       '<dt>Destination</dt><dd class="mono">' + esc(c.s) + '</dd>' +
       (names.length ? '<dt>DNS / names</dt><dd>' + names.map(esc).join('<br>') + '</dd>' : '') +
       (snis.length ? '<dt>TLS SNI</dt><dd>' + snis.map(esc).join('<br>') + '</dd>' : '') +
-      (ja4s.length ? '<dt>JA4</dt><dd class="mono">' + ja4s.slice(0, 6).map((x) => '<a href="#" data-act="ja4" data-v="' + x + '" title="Show everything this client software talked to">' + x + '</a>' + ja4Note(x)).join('') + (ja4s.length > 6 ? '<span class="note">and ' + (ja4s.length - 6) + ' more</span>' : '') + '</dd>' : '') +
+      (ja4s.length ? '<dt>JA4</dt><dd class="mono">' + ja4s.slice(0, 6).map((x) => '<a href="#" data-act="ja4" data-v="' + esc(x) + '" title="Show everything this client software talked to">' + esc(x) + '</a>' + ja4Note(x)).join('') + (ja4s.length > 6 ? '<span class="note">and ' + (ja4s.length - 6) + ' more</span>' : '') + '</dd>' : '') +
       (alpn.length ? '<dt>ALPN</dt><dd>' + alpn.map(esc).join(', ') + '</dd>' : '') +
       '<dt>Protocol</dt><dd>' + esc(c.pn) + (c.sp ? ' port ' + c.sp : '') + '</dd>' +
       '<dt>First seen</dt><dd>' + fmtStamp(new Date(c.first * 1000)) + '</dd>' +
@@ -1030,7 +1026,7 @@
       h += certs.slice(0, 3).map((x) => '<dl class="kv"><dt>Subject</dt><dd>' + esc(x.subject || '(empty)') + '</dd><dt>Issuer</dt><dd>' + (x.self ? 'itself (self-signed)' : esc(x.issuer || '(empty)')) + '</dd>' +
         (x.from !== null && x.to !== null ? '<dt>Valid</dt><dd>' + fmtDay(x.from) + ' to ' + fmtDay(x.to) + ' (' + certLife(x) + ')</dd>' : '') +
         (x.names.length ? '<dt>Names</dt><dd>' + x.names.slice(0, 6).map(esc).join('<br>') + (x.names.length > 6 ? '<br>and ' + (x.names.length - 6) + ' more' : '') + '</dd>' : '') +
-        '<dt>SHA-256</dt><dd class="mono">' + x.sha256 + '</dd></dl>').join('');
+        (x.sha256 ? '<dt>SHA-256</dt><dd class="mono">' + esc(x.sha256) + '</dd>' : '') + '</dl>').join('');
       if (tlsv) h += '<p class="note">' + tlsv + (certs.length ? '' : fl.some((f) => f.tlsv >= 0x0304) ? '. TLS 1.3 encrypts the certificate, so it can\'t be read.' : '. No certificate seen, most likely a resumed session.') + '</p>';
     }
     if (http.length) {
@@ -1409,18 +1405,12 @@
   // ------------------------------------------------------------ files
   const isList = (f) => /\.(txt|csv|list|lst|conf)$/i.test(f.name);
   async function openFiles(files) {   // a list and a capture can be dropped together
-    for (const f of Array.from(files).filter(isList).slice(0, 1)) await loadOwnList(f);
-    await openFile(Array.from(files).find((f) => !isList(f)));
-  }
-  async function openFile(file) {
-    if (!file) return;
-    if (file.size > 1.5e9) toast('That is a big capture; parsing may run out of browser memory.', 5000);
-    showBusy('Reading ' + file.name, fmtBytes(file.size), 0);
-    const buf = await file.arrayBuffer();
-    loadBuffer(buf, file.name);
+    const all = Array.from(files);   // the browser empties a drop as soon as this function waits for something
+    for (const f of all.filter(isList).slice(0, 1)) await loadOwnList(f);
+    await loadFiles(all.filter((f) => !isList(f)));
   }
   $('#open').addEventListener('click', () => $('#file').click());
-  $('#file').addEventListener('change', (e) => { openFile(e.target.files[0]); e.target.value = ''; });
+  $('#file').addEventListener('change', (e) => { openFiles(e.target.files).finally(() => { e.target.value = ''; }); });
   document.addEventListener('click', () => $('#listPop').classList.remove('on'));
   $('#listPop').addEventListener('click', (e) => {
     const b = e.target.closest('button');
@@ -1478,11 +1468,11 @@
     try {
       const r = await unpack('demo-data');
       if (!r) { showEmptyStart(); return; }
-      loadBuffer(await r.arrayBuffer(), 'demo.pcap (synthetic)');
+      loadFiles([new File([await r.arrayBuffer()], 'demo.pcap (synthetic)')]);
     } catch (e) { showEmptyStart(); }
   }
   function showEmptyStart() {
-    $('#sub').innerHTML = '<span>Open or drop a .pcap / .pcapng file to begin. Everything stays in this browser.</span>';
+    $('#sub').innerHTML = '<span>Open or drop a capture or Zeek logs to begin. Everything stays in this browser.</span>';
     detail.innerHTML = helpHTML();
   }
   loadSites();

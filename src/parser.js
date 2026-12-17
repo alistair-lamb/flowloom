@@ -13,7 +13,7 @@
  *          ja4 is the client's JA4 fingerprint, once its whole ClientHello was seen;
  *          tlsv and cert are the TLS version the server chose and its certificate (TLS 1.2 and older);
  *          tls is 'full' when the whole ClientHello was seen, 'partial' when only some of it was
- *   pk     per-packet columns (flow index, timestamp, wire length, direction)
+ *   pk     per-packet columns (flow index, timestamp, wire length, direction; and how many packets, when binned)
  *   names  ip -> [hostnames] learned from DNS answers, TLS SNI and HTTP Host
  *   resolved  the IPs whose name came from a DNS answer
  *   macs   ip -> MAC address (source MACs seen on Ethernet frames)
@@ -211,20 +211,26 @@
   }
 
   // ---------- the parser ----------
-  function parse(buffer, onProgress) {
-    const b = new Uint8Array(buffer);
-    const dv = new DataView(buffer);
-    const total = b.length;
+  // Feed it a capture in pieces: push(Uint8Array) as often as needed, then finish() for the result.
+  // opts.size        total bytes, for progress
+  // opts.onProgress  (fraction, packets) => void
+  // opts.bin         seconds; merges packets of one session and direction into steps of that length, for long captures
+  function createParser(opts) {
+    const { size, onProgress, bin } = opts || {};
+    let b = new Uint8Array(0), dv = null, total = 0;   // the piece being worked on, always starting at a record
+    let base = 0;                                      // where b[0] sits in the file
+    let dead = false;                                  // a broken record: nothing after it can be trusted
 
     // packet columns (growable)
     let cap = 1 << 16, n = 0;
-    let pkFlow = new Int32Array(cap), pkTs = new Float64Array(cap), pkLen = new Uint32Array(cap), pkDir = new Uint8Array(cap);
+    let pkFlow = new Int32Array(cap), pkTs = new Float64Array(cap), pkLen = new Uint32Array(cap), pkDir = new Uint8Array(cap), pkCnt = bin ? new Uint32Array(cap) : null;
     function grow() {
       cap *= 2;
       const f = new Int32Array(cap); f.set(pkFlow); pkFlow = f;
       const t = new Float64Array(cap); t.set(pkTs); pkTs = t;
       const l = new Uint32Array(cap); l.set(pkLen); pkLen = l;
       const d = new Uint8Array(cap); d.set(pkDir); pkDir = d;
+      if (pkCnt) { const c = new Uint32Array(cap); c.set(pkCnt); pkCnt = c; }
     }
 
     const flows = [];
@@ -289,7 +295,7 @@
         s: clientIsSrc ? dst : src, sp: clientIsSrc ? dport : sport,
         first: ts, last: ts, pc: 0, ps: 0, bc: 0, bs: 0,
         syn: false, fin: false, rst: false, synack: false, peek: 0,
-        sni: null, alpn: null, tls: null, ja4: null, tlsv: null, cert: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, isn: -1, sisn: -1, server: null, opens: null, beats: null, up: 0, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
+        sni: null, alpn: null, tls: null, ja4: null, tlsv: null, cert: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, binUp: -1, binDown: -1, isn: -1, sisn: -1, server: null, opens: null, beats: null, up: 0, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
       };
       idx = flows.length;
       flows.push(f);
@@ -482,7 +488,13 @@
         }
       }
       // packet columns
+      if (bin) {
+        const slot = c2s ? 'binUp' : 'binDown', i = f[slot];
+        if (i >= 0 && ts - pkTs[i] < bin && ts >= pkTs[i]) { pkLen[i] += origLen; pkCnt[i]++; return true; }
+        f[slot] = n;
+      }
       if (n === cap) grow();
+      if (pkCnt) pkCnt[n] = 1;
       pkFlow[n] = idx; pkTs[n] = ts; pkLen[n] = origLen; pkDir[n] = c2s ? 0 : 1;
       n++;
       return true;
@@ -554,43 +566,36 @@
           break;
       }
       if (ok) meta.parsed++; else meta.unsupported++;
-      if (onProgress && o - lastProgress > 4e6) { lastProgress = o; onProgress(o / total, meta.packets); }
+      if (onProgress && base + o - lastProgress > 4e6) { lastProgress = base + o; onProgress(size ? lastProgress / size : 0, meta.packets); }
     }
 
     // ---- container formats ----
-    if (total < 24) throw new Error('File too small to be a capture');
-    const m0 = dv.getUint32(0, false);
-    if (m0 === 0xa1b2c3d4 || m0 === 0xd4c3b2a1 || m0 === 0xa1b23c4d || m0 === 0x4d3cb2a1) {
-      const le = m0 === 0xd4c3b2a1 || m0 === 0x4d3cb2a1;
-      const nano = m0 === 0xa1b23c4d || m0 === 0x4d3cb2a1;
-      meta.format = 'pcap' + (nano ? ' (ns)' : '');
-      const linktype = dv.getUint32(20, le) & 0x0fffffff;
-      linktypes.add(linktype);
-      let p = 24;
-      const div = nano ? 1e9 : 1e6;
+    let format = null, le = true, div = 1e6, linktype = 0, ifaces = [];
+
+    // Both return how far they got: the start of the first record that isn't complete yet.
+    function readPcap(p) {
       while (p + 16 <= total) {
         const sec = dv.getUint32(p, le), frac = dv.getUint32(p + 4, le);
         const incl = dv.getUint32(p + 8, le), orig = dv.getUint32(p + 12, le);
+        if (incl > 262144 * 4) { dead = true; meta.unsupported++; return p; }
+        if (p + 16 + incl > total) return p;
         p += 16;
-        if (incl > 262144 * 4 || p + incl > total) { meta.unsupported++; break; }
         handleFrame(linktype, p, incl, orig || incl, sec + frac / div);
         p += incl;
       }
-    } else if (m0 === 0x0a0d0d0a) {
-      meta.format = 'pcapng';
-      let p = 0;
-      let le = true;
-      let ifaces = [];
+      return p;
+    }
+    function readPcapng(p) {
       while (p + 12 <= total) {
         // the Section Header Block decides the byte order for its section
         if (dv.getUint32(p, false) === 0x0a0d0d0a) {
-          const bom = dv.getUint32(p + 8, true);
-          le = bom === 0x1a2b3c4d;
+          le = dv.getUint32(p + 8, true) === 0x1a2b3c4d;
           ifaces = [];
         }
         const type = dv.getUint32(p, le);
         const len = dv.getUint32(p + 4, le);
-        if (len < 12 || p + len > total) break;
+        if (len < 12) { dead = true; return p; }
+        if (p + len > total) return p;
         const body = p + 8, bend = p + len - 4;
         if (type === 1) { // IDB
           const lt = dv.getUint16(body, le);
@@ -625,33 +630,73 @@
         }
         p += len;
       }
-    } else {
-      throw new Error('Not a pcap or pcapng file (unrecognised magic number)');
+      return p;
     }
 
-    if (onProgress) onProgress(1, meta.packets);
-    meta.linktypes = Array.from(linktypes);
-    if (!isFinite(meta.start)) { meta.start = 0; meta.end = 0; }
-
-    const nameObj = {};
-    for (const [ip, m] of names) nameObj[ip] = Array.from(m.keys());
-    const resolved = Array.from(names).filter(([, m]) => Array.from(m.values()).includes('dns')).map(([ip]) => ip);
-    const macObj = {};
-    for (const [ip, m] of macs) macObj[ip] = m;
-    for (const f of flows) { delete f.peek; delete f.hello; delete f.early; delete f.quic; delete f.isn; delete f.sisn; delete f.server; delete f.up; if (f.beats && f.beats.length < 8) f.beats = null; }
-    meta.l2 = Object.fromEntries(Array.from(l2).sort((x, y) => y[1] - x[1]));
-    const arpOut = { requests: arp.requests, replies: arp.replies, gratuitous: arp.gratuitous, probes: arp.probes, hosts: arp.bind.size, conflicts: [] };
-    for (const [ip, m] of arp.bind) {
-      if (m.size > 1) arpOut.conflicts.push({ ip, macs: Array.from(m.values()).sort((x, y) => x.first - y.first) });
+    function push(chunk) {
+      if (dead) return;
+      if (b.length) { const j = new Uint8Array(b.length + chunk.length); j.set(b); j.set(chunk, b.length); b = j; } else b = chunk;
+      dv = new DataView(b.buffer, b.byteOffset, b.length);
+      total = b.length;
+      let p = 0;
+      if (!format) {
+        if (total < 24) return;
+        const m0 = dv.getUint32(0, false);
+        if (m0 === 0xa1b2c3d4 || m0 === 0xd4c3b2a1 || m0 === 0xa1b23c4d || m0 === 0x4d3cb2a1) {
+          format = 'pcap';
+          le = m0 === 0xd4c3b2a1 || m0 === 0x4d3cb2a1;
+          const nano = m0 === 0xa1b23c4d || m0 === 0x4d3cb2a1;
+          meta.format = 'pcap' + (nano ? ' (ns)' : '');
+          div = nano ? 1e9 : 1e6;
+          linktype = dv.getUint32(20, le) & 0x0fffffff;
+          linktypes.add(linktype);
+          p = 24;
+        } else if (m0 === 0x0a0d0d0a) {
+          format = meta.format = 'pcapng';
+        } else {
+          throw new Error('Not a pcap or pcapng file (unrecognised magic number)');
+        }
+      }
+      p = format === 'pcap' ? readPcap(p) : readPcapng(p);
+      base += p;
+      b = b.slice(p);   // a copy, so the big piece can be freed
     }
 
-    return {
-      meta, flows, names: nameObj, resolved, macs: macObj, arp: arpOut,
-      pk: { flow: pkFlow.slice(0, n), ts: pkTs.slice(0, n), len: pkLen.slice(0, n), dir: pkDir.slice(0, n) },
-    };
+    function finish() {
+      if (!format) throw new Error('File too small to be a capture');
+      if (!dead && format === 'pcap' && b.length >= 16) meta.unsupported++;   // cut off in the middle of a packet
+      if (onProgress) onProgress(1, meta.packets);
+      meta.linktypes = Array.from(linktypes);
+      if (!isFinite(meta.start)) { meta.start = 0; meta.end = 0; }
+
+      const nameObj = {};
+      for (const [ip, m] of names) nameObj[ip] = Array.from(m.keys());
+      const resolved = Array.from(names).filter(([, m]) => Array.from(m.values()).includes('dns')).map(([ip]) => ip);
+      const macObj = {};
+      for (const [ip, m] of macs) macObj[ip] = m;
+      for (const f of flows) { delete f.peek; delete f.hello; delete f.early; delete f.quic; delete f.binUp; delete f.binDown; delete f.isn; delete f.sisn; delete f.server; delete f.up; if (f.beats && f.beats.length < 8) f.beats = null; }
+      meta.l2 = Object.fromEntries(Array.from(l2).sort((x, y) => y[1] - x[1]));
+      const arpOut = { requests: arp.requests, replies: arp.replies, gratuitous: arp.gratuitous, probes: arp.probes, hosts: arp.bind.size, conflicts: [] };
+      for (const [ip, m] of arp.bind) {
+        if (m.size > 1) arpOut.conflicts.push({ ip, macs: Array.from(m.values()).sort((x, y) => x.first - y.first) });
+      }
+
+      return {
+        meta, flows, names: nameObj, resolved, macs: macObj, arp: arpOut,
+        pk: { flow: pkFlow.slice(0, n), ts: pkTs.slice(0, n), len: pkLen.slice(0, n), dir: pkDir.slice(0, n), cnt: pkCnt && pkCnt.slice(0, n) },
+      };
+    }
+
+    return { push, finish };
   }
 
-  const api = { parse, isServicePort };
+  function parse(buffer, onProgress) {
+    const p = createParser({ size: buffer.byteLength, onProgress });
+    p.push(new Uint8Array(buffer));
+    return p.finish();
+  }
+
+  const api = { parse, createParser, isServicePort };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.FlowloomParser = api;
 })(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);
