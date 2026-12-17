@@ -40,4 +40,28 @@ assert.deepStrictEqual(parse([two[0]]), ['partial', null], 'second half never ca
 assert.deepStrictEqual(parse([{ ...two[0], cut: 200 }, { ...two[1], cut: 200 }]), ['partial', null], 'snaplen cut it short');
 assert.deepStrictEqual(parse(segments(hello(ECH, KEYSHARE), 1)), ['full', null], 'really has no SNI');
 assert.deepStrictEqual(parse([{ seq: 1, data: [...Buffer.from('GET / HTTP/1.1\r\nHost: a.example\r\n\r\n')] }]), [null, null], 'not TLS');
+
+// how a connection opens, and when the client speaks up
+function tcp(payloads, withSyn = true) {
+  const pkts = withSyn ? [[0, 99, 0x02, []]] : [];
+  let seq = 100;
+  for (const [t, data] of payloads) { pkts.push([t, seq, 0x18, data]); seq += data.length; }
+  const parts = [Buffer.from('d4c3b2a1020004000000000000000000ffff000001000000', 'hex')];
+  for (const [t, q, flags, data] of pkts) {
+    const frame = Buffer.from([...Array(12).fill(2), 8, 0, 0x45, 0, ...u16(40 + data.length), 0, 0, 0, 0, 64, 6, 0, 0, 192, 168, 1, 5, 203, 0, 113, 9,
+      ...u16(50000), ...u16(443), ...u32(q), 0, 0, 0, 0, 0x50, flags, 255, 255, 0, 0, 0, 0, ...data]);
+    const h = Buffer.alloc(16);
+    h.writeUInt32LE(1000 + t, 0); h.writeUInt32LE(frame.length, 8); h.writeUInt32LE(frame.length, 12);
+    parts.push(h, frame);
+  }
+  const b = Buffer.concat(parts);
+  return P.parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)).flows[0];
+}
+const text = [...Buffer.from('CMD=POLL')];
+assert.strictEqual(tcp([[1, text]]).opens, 'other');
+assert.strictEqual(tcp([[1, hello(SNI)]]).opens, 'tls');
+assert.strictEqual(tcp([[1, text]], false).opens, null, 'no SYN, so no telling what came first');
+assert.deepStrictEqual(tcp(Array.from({ length: 10 }, (_, i) => [i * 5, text])).beats.length, 10);
+assert.strictEqual(tcp(Array.from({ length: 10 }, (_, i) => [i * 5, [0]])).beats, null, 'TCP keep-alives do not count');
+assert.strictEqual(tcp(Array.from({ length: 5 }, (_, i) => [i * 5, text])).beats, null, 'too few to keep');
 console.log('all ClientHello tests passed');
