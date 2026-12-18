@@ -867,6 +867,7 @@
     http: () => 'cleartext HTTP',
     'no-ua': () => 'no user agent',
     'script-ua': (t, g) => 'sent by ' + g.tool,
+    'same-path': (t, g) => 'same path asked of ' + g.sites + ' sites: ' + g.path,
     'old-browser': (t, g) => 'claims ' + g.browser.name + ' ' + g.browser.v + (g.browser.future ? ', newer than the capture' : ', from ' + g.browser.year),
   };
   function tagsFor(c) {
@@ -894,6 +895,7 @@
     http: 'Requests are readable on the wire.',
     'no-ua': 'A request didn\'t say what sent it. Browsers and most apps do; quick malware often doesn\'t.',
     'script-ua': 'Sent by a script or command-line tool, not a browser.',
+    'same-path': 'One client asked several different sites for the same page. FormBook hides its real server among decoys this way.',
     'old-browser': 'Malware often copies a browser string once and never updates it. Old smart TVs do this too.',
   };
   function scorePill(c) {

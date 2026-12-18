@@ -129,6 +129,16 @@ assert.deepStrictEqual(ids(asked('Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 
 assert.deepStrictEqual(ids(asked('Mozilla/5.0 (Windows NT 10.0; Trident/7.0; rv:11.0) like Gecko'), named), ['http'], 'and this');
 assert.strictEqual(T.oldBrowser(chrome(70), 0), null, 'no real clock, no verdict');
 
+// the same path asked of several sites
+const site = (n, uri, o) => flow(Object.assign({ s: '203.0.113.' + n, sp: 80, svc: '80/tcp', http: [{ t: at, method: 'GET', host: 'site' + n + '.example', uri, ua: 'Mozilla/5.0' }] }, o));
+const verdicts = (flows) => Array.from(T.analyze(flows, { names: {}, dnsSeen: true }).values());
+const decoys = verdicts([1, 2, 3].map((n) => site(n, '/n8ba/?Bj=' + n + 'abc&x=1')));
+assert(decoys.every((v) => v.tags.some((g) => g.id === 'same-path' && g.sites === 3 && g.path === '/n8ba/')), 'three sites, one path');
+assert(verdicts([1, 2].map((n) => site(n, '/n8ba/'))).every((v) => !v.tags.some((g) => g.id === 'same-path')), 'two sites are not enough');
+assert(verdicts([1, 2, 3].map((n) => site(n, '/favicon.ico'))).every((v) => !v.tags.some((g) => g.id === 'same-path')), 'everyday files');
+assert(verdicts([1, 2, 3].map((n) => site(n, '/'))).every((v) => !v.tags.some((g) => g.id === 'same-path')), 'front pages');
+assert(verdicts([1, 2, 3].map((n) => site(n, '/n8ba/', { c: '10.0.0.' + n }))).every((v) => !v.tags.some((g) => g.id === 'same-path')), 'three different clients');
+
 // score
 const judge = judge1;
 assert.deepStrictEqual([judge([flow()], named).score, judge([flow()], named).level], [0, 'low']);
