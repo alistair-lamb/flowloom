@@ -89,7 +89,7 @@ try {
   const r = parser.finish();
   if (!r.flows.length) fail('no IP traffic found');
 
-  const marks = Triage.analyze(Triage.label(r.flows), { names: r.names, dnsSeen: r.meta.dnsSeen, dynDns, intel });
+  const marks = Triage.analyze(Triage.label(r.flows), { names: r.names, dnsSeen: r.meta.dnsSeen, dynDns, popular: Exclude.parseList(list('top-sites.txt')).domains, intel });
   const convs = new Map();
   for (const f of r.flows) {
     const k = Triage.convKey(f), c = convs.get(k) || { f, n: 0, b: 0, t: marks.get(k) };

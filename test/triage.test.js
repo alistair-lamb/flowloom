@@ -56,7 +56,10 @@ assert.deepStrictEqual(ids([flow({ http: [{ method: 'GET', host: 'example.com', 
 // check-ins inside one connection
 const ticks = (n, step, extra = []) => Array.from({ length: n }, (_, i) => i * step + (i % 3) * 0.1).concat(extra).sort((a, b) => a - b);
 assert.deepStrictEqual(ids([flow({ beats: ticks(12, 5) })], { dnsSeen: false }), ['heartbeat']);
-assert.strictEqual(judge1([flow({ beats: ticks(12, 5) })], named).tags[0].warn, false, 'with a known name it is only a detail');
+assert.strictEqual(judge1([flow({ beats: ticks(12, 5) })], named).tags[0].warn, true, 'a name alone does not excuse a timer');
+const popularCtx = { names: { '203.0.113.9': ['chat.example.com'] }, dnsSeen: true, popular: T.parseDomains('example.com') };
+assert.deepStrictEqual(ids([flow({ beats: ticks(12, 5) })], popularCtx), [], 'a well-known popular service');
+assert.deepStrictEqual(ids([flow({ beats: ticks(12, 5) })], { ...popularCtx, names: { '203.0.113.9': ['example.com.evil.test'] } }), ['heartbeat'], 'a lookalike name');
 assert.deepStrictEqual(ids([flow({ beats: ticks(12, 5), bc: 9e5 })], { dnsSeen: false }), [], 'large transfers are not check-ins');
 assert.strictEqual(T.rhythm(ticks(6, 13.5)), null, 'too few');
 const busy = T.rhythm(ticks(9, 13.5, [3, 30.4, 47, 60, 88, 101.5]));
@@ -160,8 +163,8 @@ assert(verdicts([1, 2, 3].map((n) => site(n, '/n8ba/', { c: '10.0.0.' + n }))).e
 // score
 const judge = judge1;
 assert.deepStrictEqual([judge([flow()], named).score, judge([flow()], named).level], [0, 'low']);
-assert.deepStrictEqual([judge([flow()]).score, judge([flow()]).level], [40, 'medium']);
-assert.deepStrictEqual([judge([flow({ tls: 'full' })]).score, judge([flow({ tls: 'full' })]).level], [60, 'high']);
+assert.deepStrictEqual([judge([flow()]).score, judge([flow()]).level], [35, 'low'], 'a bare address alone');
+assert.deepStrictEqual([judge([flow({ tls: 'full' })]).score, judge([flow({ tls: 'full' })]).level], [55, 'medium']);
 assert(Object.entries(T.POINTS).every(([k, p]) => p < T.HIGH || k === 'known-cert'), 'behavior alone is never high from one tag');
 
 // conversations split on source, destination and service

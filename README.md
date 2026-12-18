@@ -77,18 +77,18 @@ The score adds up a conversation's tags and stops at 100. Click a conversation t
 
 | Tag | Points | Set when |
 |---|---|---|
-| `no-dns` | 40 | a public IP is contacted without looking up a name first, or an HTTP request names the bare IP as its host. Not counted for public DNS resolvers like 1.1.1.1 or for video calls (STUN) |
 | `clear-login` | 40 | a password went to a public mail or FTP server unencrypted (SMTP or POP3 AUTH, FTP USER and PASS, IMAP LOGIN) |
+| `no-ua` | 40 | an HTTP request to a public server didn't say what sent it, judged only when its headers were captured whole. Operating systems' own connectivity checks (Windows, Apple, Android, Firefox, Ubuntu) don't count |
+| `no-dns` | 35 | a public IP is contacted without looking up a name first, or an HTTP request names the bare IP as its host. Not counted for public DNS resolvers like 1.1.1.1 or for video calls (STUN) |
 | `same-path` | 30 | one client asked three or more sites for the same page, the way FormBook hides among decoys |
-| `periodic` | 25 | sessions start on a steady timer |
+| `plain-443` | 30 | something other than TLS on port 443 |
+| `dyn-dns` | 30 | the destination has a dynamic DNS or tunnel name |
 | `self-signed` | 25 | the server's certificate vouches for itself |
 | `long-cert` | 25 | the certificate is valid for longer than any public authority may issue (over five years) |
-| `plain-443` | 25 | something other than TLS on port 443 |
+| `heartbeat` | 25 | a timer is ticking inside one open connection, TCP or QUIC. Not counted for well-known popular services, judged by name |
+| `periodic` | 20 | sessions start on a steady timer |
 | `jittered` | 20 | sessions start on a timer with random jitter, and each one is small |
-| `heartbeat` | 20 | a timer is ticking inside one open connection, TCP or QUIC |
 | `no-sni` | 20 | TLS without a server name, judged only when the whole ClientHello was captured. Not counted for public DNS resolvers |
-| `dyn-dns` | 20 | the destination has a dynamic DNS or tunnel name |
-| `no-ua` | 20 | an HTTP request to a public server didn't say what sent it, judged only when its headers were captured whole. Operating systems' own connectivity checks (Windows, Apple, Android, Firefox, Ubuntu) don't count |
 | `tls-port` | 15 | TLS on a port that rarely carries it, unless it runs inside a proxy tunnel (HTTP CONNECT) |
 | `upload` | 15 | over 1 MB sent, and more than three times what came back |
 | `old-browser` | 15 | the user agent claims a browser version over two years older than the capture, or one that hadn't come out yet |
@@ -105,29 +105,36 @@ The score adds up a conversation's tags and stops at 100. Click a conversation t
 
 ### What it was tested on
 
-Public captures from 26 infections, each scored as it would be inside ordinary traffic that has DNS:
+37 public captures of infected machines: the 26 flowloom was developed on, plus 11 from [SpiderLabs' IOC collection](https://github.com/SpiderLabs/IOCs-IDPS) added afterwards. Each was scored as if mixed into 100 minutes of everyday traffic from the author's Mac (273 conversations).
 
-| Capture | What the C2 looks like | Score |
+**33 of 37 raise a warning, and in all 33 the C2 is at the top of the list,** above every ordinary conversation. 32 reach medium and 18 reach high. The everyday traffic itself never scored above 25.
+
+| Capture | What gives it away | Score |
 |---|---|---|
 | [QuasarRAT](https://github.com/corelight/zeek-quasarrat-detector) | TLS on port 1337, self-signed | 100 |
-| [AsyncRAT family](https://github.com/corelight/zeek-asyncrat-detector), 3 captures | TLS on odd ports, homemade certificates | 80 to 100 |
-| [FormBook](https://github.com/brett-fitz/malware-pcap/tree/main/formbook), 4 captures | HTTP with no user agent, the same page asked of many decoy sites | 60 to 95 |
+| [AsyncRAT family](https://github.com/corelight/zeek-asyncrat-detector), 3 captures | TLS on odd ports, homemade certificates | 90 to 100 |
+| [FormBook](https://github.com/brett-fitz/malware-pcap/tree/main/formbook), 4 captures | no user agent, the same page asked of many decoy sites | 80 to 100 |
+| [Amadey](https://github.com/keithjjones/zeek-amadey-detector), 2 captures | HTTP to a raw IP, no user agent | 85 |
+| [MuddyWater](https://github.com/SpiderLabs/IOCs-IDPS/tree/master/Blackwater_Muddywater) | HTTP to a raw IP, no user agent | 85 |
 | [Merlin](https://github.com/zeek/zeek/tree/master/testing/btest/Traces/quic) | HTTP/3 over QUIC, a check-in every 15 s in one connection | 80 |
-| [RedLine](https://github.com/brett-fitz/malware-pcap/tree/main/redline), 2 captures | a raw IP on a high port, steady timer | 75 |
-| [Amadey](https://github.com/keithjjones/zeek-amadey-detector), 2 captures | HTTP to a raw IP, no user agent | 70 |
-| [Gozi](https://github.com/corelight/zeek-gozi-detector) | several servers | 65 |
-| [SquirrelWaffle](https://github.com/brett-fitz/malware-pcap/tree/main/squirrelwaffle), 1 of 3 captures | HTTP POSTs with no user agent | 65 |
+| [SquirrelWaffle](https://github.com/brett-fitz/malware-pcap/tree/main/squirrelwaffle), 1 of 3 captures | HTTP POSTs with no user agent | 80 |
+| [VjWorm](https://github.com/SpiderLabs/IOCs-IDPS/tree/master/VjWorm) | a raw IP on port 3336, a timer in one connection | 70 |
+| [RedLine](https://github.com/brett-fitz/malware-pcap/tree/main/redline), 2 captures | a raw IP on a high port, steady timer | 65 |
+| [Gozi](https://github.com/corelight/zeek-gozi-detector) | several servers | 60 |
 | [STRRAT](https://github.com/corelight/zeek-strrat-detector) | a check-in every 5 s in one connection | 60 |
-| [LokiBot](https://github.com/brett-fitz/malware-pcap/tree/main/lokibot) | HTTP to a raw IP | 50 |
-| [AgentTesla](https://github.com/corelight/zeek-agenttesla-detector), 5 captures | stolen data mailed or uploaded by FTP, signing in without encryption | 30 to 50 |
-| [NetSupport](https://github.com/corelight/zeek-netsupport-detector) | plain HTTP on port 443 | 35 |
-| [njRAT](https://github.com/keithjjones/zeek-njrat-detector) | an ngrok tunnel | 20 |
+| Artemis, Graftor, Hidden Tear and an unnamed loader ([SpiderLabs](https://github.com/SpiderLabs/IOCs-IDPS)) | HTTP with no user agent | 50 |
+| [LokiBot](https://github.com/brett-fitz/malware-pcap/tree/main/lokibot), [TA505](https://github.com/SpiderLabs/IOCs-IDPS/tree/master/TA505) | HTTP to a raw IP | 45 |
+| [AgentTesla](https://github.com/corelight/zeek-agenttesla-detector), 5 captures | stolen data mailed or uploaded by FTP, signing in without encryption | 40 to 45 |
+| [NetSupport](https://github.com/corelight/zeek-netsupport-detector) | plain HTTP on port 443 | 40 |
+| [Pterodo](https://github.com/SpiderLabs/IOCs-IDPS/tree/master/Pterodo) | a dynamic DNS name | 40 |
+| [WsRat](https://github.com/SpiderLabs/IOCs-IDPS/tree/master/WsRat_Houdini) | port 6789, a steady timer, same-size check-ins | 40 |
+| [njRAT](https://github.com/keithjjones/zeek-njrat-detector) | an ngrok tunnel | 30 |
 
-These scores are from behavior alone, without the threat lists. Ordinary traffic in the same captures (Windows updates, Office, certificate checks) stayed at 30 or under, apart from one unanswered connection to a Microsoft address with no lookup, at 40.
+These scores are from behavior alone, without the threat lists.
 
-The points for the v0.7 tags were tuned on 20 of these captures and then checked on 6 held back (one each of FormBook, AgentTesla, AsyncRAT and Amadey, plus Gozi and NetSupport). 5 of the 6 reach medium, against 4 of 6 before. The v0.7 tags were written with FormBook, SquirrelWaffle and AgentTesla in hand, so those rows show what the rules do, not how they'll do on the next family.
+**How the points were set.** They were tuned on all 37, then tested by leaving out one malware family at a time and scoring it with points tuned without it: 31 of 37 reach medium that way. Before any tuning on them, the 11 SpiderLabs captures were scored once, blind: 9 of 11 warned and 4 reached medium. The checks that catch FormBook, SquirrelWaffle and AgentTesla were written with those captures in hand.
 
-**It still misses things.** Two SquirrelWaffle captures raise no warning: their check-ins go over HTTPS to hacked WordPress sites, and TLS hides the missing user agent that gives the third one away. Connections already open when the capture began are judged on less.
+**It still misses things.** Four captures raise no warning. Two are SquirrelWaffle checking in over HTTPS to hacked WordPress sites, where TLS hides the missing user agent that gives the third away. ISRStealer and Krypton check in over plain HTTP with an ordinary browser user agent, so nothing about them stands out. Connections already open when the capture began are judged on less.
 
 **Blind spot: quiet C2 on an ordinary domain.** One connection to a normal-looking name with a valid certificate scores 0, and that's unlikely to change. TLS hides the user agent and the requests, the certificate checks out, and JA4 fingerprints vary too much on real networks to score (6 of 12 seen in everyday traffic were unique to one host). The weak clues left, like a certificate issued days before or a name only one machine ever visits, need TLS 1.2 or a capture of many machines, so they aren't scored. An endpoint tool that can see which process opened the connection is the better place to look.
 

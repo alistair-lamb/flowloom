@@ -262,7 +262,7 @@
       toast('Lists updated from GitHub. ' + (fresh ? 'Threat intel from ' + INTEL.builtin.updated + intelFound() : 'The threat intel could not be updated, so the built-in copy stays'), 6000);
     } catch (e) { toast('Could not update the lists: ' + (e instanceof TypeError ? 'no connection to GitHub' : e.message) + '. The built-in ones still work.', 6000); }
   }
-  const judge = (flows, names, meta) => FlowloomTriage.analyze(flows, { names, dnsSeen: meta.dnsSeen, dynDns: DYN_DNS, intel: [INTEL.own, INTEL.builtin].filter(Boolean) });
+  const judge = (flows, names, meta) => FlowloomTriage.analyze(flows, { names, dnsSeen: meta.dnsSeen, dynDns: DYN_DNS, popular: LISTS.builtin && LISTS.builtin.domains, intel: [INTEL.own, INTEL.builtin].filter(Boolean) });
   function refreshLists() {
     applyLists();
     S.extra = { s: 0, v: 0, d: 0 };
@@ -1523,7 +1523,7 @@
   async function loadSites() {
     try {
       const r = await unpack('list-sites');
-      if (r) { LISTS.builtin = FlowloomExclude.parseList(await r.text()); applyLists(); if (D) renderSub(VIEW); }
+      if (r) { LISTS.builtin = FlowloomExclude.parseList(await r.text()); rejudge(); if (D) renderSub(VIEW); }   // heartbeats depend on it
     } catch (e) { /* the viewer works without it */ }
   }
   async function loadDemo() {
