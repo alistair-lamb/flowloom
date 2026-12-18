@@ -306,7 +306,7 @@
         c: clientIsSrc ? src : dst, cp: clientIsSrc ? sport : dport,
         s: clientIsSrc ? dst : src, sp: clientIsSrc ? dport : sport,
         first: ts, last: ts, pc: 0, ps: 0, bc: 0, bs: 0,
-        syn: false, fin: false, rst: false, synack: false, peek: 0,
+        syn: false, fin: false, rst: false, synack: false, peek: 0, stun: false,
         sni: null, alpn: null, tls: null, ja4: null, tlsv: null, cert: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, binUp: -1, binDown: -1, isn: -1, sisn: -1, server: null, opens: null, beats: null, up: 0, down: 0, login: null, user: false, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
       };
       idx = flows.length;
@@ -478,6 +478,9 @@
             f.up = ts;
           }
         }
+        // STUN, which video calls use to find a path: its magic cookie sits at byte 4 of every message
+        if (proto === 17 && !f.stun && f.bc < 20000 && payEnd - pay >= 20 && b[pay] < 2 &&
+          b[pay + 4] === 0x21 && b[pay + 5] === 0x12 && b[pay + 6] === 0xa4 && b[pay + 7] === 0x42) f.stun = true;
         if (proto === 17 && (f.sp === 53 || f.cp === 53 || f.sp === 5353)) {
           const d = parseDNS(b, pay, payEnd);
           if (d) {

@@ -181,6 +181,7 @@
     const out = {};
     for (const f of c.flows) {
       for (const h of f.http || []) {
+        if (h.method === 'CONNECT') continue;   // proxies get no user agent from many clients
         if (!h.ua) { if (!h.cut) out.none = true; continue; }
         if (!out.script) out.script = scriptOf(h.ua);
         if (!out.old) out.old = oldBrowser(h.ua, h.t);
@@ -259,8 +260,18 @@
   // A public address contacted without resolving a name first. Says nothing if the capture holds no DNS at all,
   // if the connection was already open when the capture began (its lookup would have come before), or if only part
   // of its ClientHello was captured (the name may be in the rest). A bare IP in the HTTP Host header settles it alone.
+  // Public DNS resolvers, which browsers and phones reach by address for encrypted DNS (DoH, DoT). Nobody else can
+  // serve from these addresses, so a missing lookup or SNI means nothing there. Their timers still count.
+  const RESOLVERS = new Set(['1.1.1.1', '1.0.0.1', '1.1.1.2', '1.0.0.2', '1.1.1.3', '1.0.0.3', '8.8.8.8', '8.8.4.4', '9.9.9.9', '149.112.112.112',
+    '9.9.9.10', '149.112.112.10', '9.9.9.11', '149.112.112.11', '208.67.222.222', '208.67.220.220', '94.140.14.14', '94.140.15.15',
+    '2606:4700:4700::1111', '2606:4700:4700::1001', '2001:4860:4860::8888', '2001:4860:4860::8844', '2620:fe::fe', '2620:fe::9']);
+  const resolver = (c) => RESOLVERS.has(c.s) && (c.sp === 443 || c.sp === 853);
+
+  const tunnel = (f) => !!(f.http && f.http.length && f.http.every((h) => h.method === 'CONNECT'));
+
   function noDns(c, ctx) {
     if (!isPrivate(c.s) && !c.grp && !ctx.names[c.s] && c.flows.some((f) => f.http && f.http.some((h) => h.host && h.host.replace(/:\d+$/, '') === c.s))) return true;
+    if (resolver(c) || c.flows.some((f) => f.stun)) return false;   // video calls learn their addresses from the call, not DNS
     return ctx.dnsSeen && (c.proto === 6 || c.proto === 17) && !isPrivate(c.s) && !c.grp && !ctx.names[c.s] &&
       c.sp !== 53 && c.sp !== 123 && !c.flows.some((f) => f.sni) && c.flows.some((f) => f.start) && !c.flows.some((f) => f.tls === 'partial');
   }
@@ -292,8 +303,9 @@
       if (cert) tags.push({ id: cert.self ? 'self-signed' : 'long-cert', warn: true });
       const tls = c.flows.filter((f) => f.tls);
       // only a complete hello proves the name is missing rather than cut off
-      if (tls.some((f) => f.tls === 'full') && !tls.some((f) => f.sni) && !MAIL_PORTS.has(c.sp)) tags.push({ id: 'no-sni', warn: true });
-      if (tls.length && !TLS_PORTS.has(c.sp)) tags.push({ id: 'tls-port', warn: true });
+      if (tls.some((f) => f.tls === 'full') && !tls.some((f) => f.sni) && !MAIL_PORTS.has(c.sp) && !resolver(c)) tags.push({ id: 'no-sni', warn: true });
+      // a proxy tunnel (HTTP CONNECT, then TLS inside) is meant to carry TLS on the proxy's port
+      if (tls.some((f) => !tunnel(f)) && !TLS_PORTS.has(c.sp)) tags.push({ id: 'tls-port', warn: true });
       if (ctx.dynDns && (ctx.names[c.s] || []).some((n) => inDomains(n, ctx.dynDns))) tags.push({ id: 'dyn-dns', warn: true });
       const ua = userAgents(c);
       if (ua.none) tags.push({ id: 'no-ua', warn: true });
@@ -309,7 +321,7 @@
     if (c.sp === 443 && c.proto === 6 && !isPrivate(c.s) && c.flows.some((f) => f.opens === 'other')) tags.push({ id: 'plain-443', warn: true });
     if (c.bc >= 1e6 && c.bc > 3 * c.bs) tags.push({ id: 'upload', warn: true });
     if (!c.grp && sameSize(c)) tags.push({ id: 'same-size', warn: false });
-    if (c.flows.some((f) => f.http)) tags.push({ id: 'http', warn: false });
+    if (c.flows.some((f) => f.http && !tunnel(f))) tags.push({ id: 'http', warn: false });
     for (const t of tags) t.points = POINTS[t.id];
     const score = Math.min(100, tags.reduce((s, t) => s + t.points, 0));
     return { periodic, beat, tags, score, level: score >= HIGH ? 'high' : score >= MEDIUM ? 'medium' : 'low' };

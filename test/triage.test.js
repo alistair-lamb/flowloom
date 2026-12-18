@@ -129,6 +129,15 @@ assert.deepStrictEqual(ids(asked('Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 
 assert.deepStrictEqual(ids(asked('Mozilla/5.0 (Windows NT 10.0; Trident/7.0; rv:11.0) like Gecko'), named), ['http'], 'and this');
 assert.strictEqual(T.oldBrowser(chrome(70), 0), null, 'no real clock, no verdict');
 
+// a proxy tunnel, encrypted DNS and video calls
+const tunnelled = [flow({ sp: 80, svc: '80/tcp', tls: 'full', sni: 'proxy.example', http: [{ t: at, method: 'CONNECT', host: 'proxy.example:443', uri: 'proxy.example:443', ua: null }] })];
+assert.deepStrictEqual(ids(tunnelled, named), [], 'HTTP CONNECT, then TLS inside');
+assert.deepStrictEqual(ids([flow({ sp: 4444, svc: '4444/tcp', tls: 'full', sni: 'odd.example' })], named), ['tls-port'], 'without the tunnel it still counts');
+assert.deepStrictEqual(ids([flow({ s: '1.1.1.1', tls: 'full', start: true })], { names: {}, dnsSeen: true }), [], 'encrypted DNS to a public resolver');
+assert.deepStrictEqual(ids([flow({ s: '203.0.113.9', tls: 'full', start: true })], { names: {}, dnsSeen: true }), ['no-dns', 'no-sni'], 'any other bare address');
+assert.deepStrictEqual(ids([flow({ proto: 17, sp: 3478, svc: '3478/udp', start: true, stun: true })], { names: {}, dnsSeen: true }), [], 'a video call');
+assert.deepStrictEqual(ids([flow({ proto: 17, sp: 3478, svc: '3478/udp', start: true })], { names: {}, dnsSeen: true }), ['no-dns'], 'the port alone proves nothing');
+
 // a password sent in the clear
 assert.deepStrictEqual(ids([flow({ sp: 587, svc: '587/tcp', login: 'SMTP' })], named), ['clear-login']);
 assert.strictEqual(judge1([flow({ sp: 21, svc: '21/tcp', login: 'FTP' })], named).tags[0].proto, 'FTP');
