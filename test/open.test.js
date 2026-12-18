@@ -81,6 +81,13 @@ assert.strictEqual(sum(binned.pk.cnt), whole.pk.ts.length);
   const json = JSON.stringify({ ts: '2026-12-16T10:00:00.5Z', uid: 'a', 'id.orig_h': '10.0.0.5', 'id.orig_p': 5, 'id.resp_h': '203.0.113.9', 'id.resp_p': 22, proto: 'tcp', conn_state: 'S0', history: 'S', orig_pkts: 1, resp_pkts: 0 }) + '\n';
   const j = await open([file(json, 'conn.json')]);
   assert.deepStrictEqual([j.flows[0].first, j.flows[0].synack, j.flows[0].start], [Date.UTC(2026, 11, 16, 10) / 1000 + 0.5, false, true]);
+  // bigger than one 8 MB slice, plain and gzipped: packets that straddle a slice boundary still parse
+  const big = Buffer.concat([demo, ...Array.from({ length: Math.ceil(18e6 / (demo.length - 24)) }, () => demo.subarray(24))]);
+  const bigWhole = P.parse(big.buffer.slice(big.byteOffset, big.byteOffset + big.length));
+  for (const bytes of [big, zlib.gzipSync(big)]) {
+    const r = await open([file(bytes, 'big.pcap')]);
+    assert.deepStrictEqual([r.meta.packets, r.flows.length], [bigWhole.meta.packets, bigWhole.flows.length], 'read across slices');
+  }
   await assert.rejects(open([file(dns, 'dns.log')]), /conn\.log/);
   await assert.rejects(open([file('just some text', 'notes')]), /Not a capture/);
   console.log('all opening tests passed');
