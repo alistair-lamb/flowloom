@@ -88,7 +88,7 @@ The score adds up a conversation's tags and stops at 100. Click a conversation t
 | `heartbeat` | 20 | a timer is ticking inside one open connection, TCP or QUIC |
 | `no-sni` | 20 | TLS without a server name, judged only when the whole ClientHello was captured. Not counted for public DNS resolvers |
 | `dyn-dns` | 20 | the destination has a dynamic DNS or tunnel name |
-| `no-ua` | 20 | an HTTP request to a public server didn't say what sent it, judged only when its headers were captured whole |
+| `no-ua` | 20 | an HTTP request to a public server didn't say what sent it, judged only when its headers were captured whole. Operating systems' own connectivity checks (Windows, Apple, Android, Firefox, Ubuntu) don't count |
 | `tls-port` | 15 | TLS on a port that rarely carries it, unless it runs inside a proxy tunnel (HTTP CONNECT) |
 | `upload` | 15 | over 1 MB sent, and more than three times what came back |
 | `old-browser` | 15 | the user agent claims a browser version over two years older than the capture, or one that hadn't come out yet |
@@ -123,7 +123,7 @@ Public captures from 26 infections, each scored as it would be inside ordinary t
 | [NetSupport](https://github.com/corelight/zeek-netsupport-detector) | plain HTTP on port 443 | 35 |
 | [njRAT](https://github.com/keithjjones/zeek-njrat-detector) | an ngrok tunnel | 20 |
 
-These scores are from behavior alone, without the threat lists. Ordinary traffic in the same captures (Windows updates, Office, certificate checks) stayed at 30 or under, apart from one unanswered connection to a Microsoft address with no lookup, at 40. Windows' own connectivity check sends no user agent and scores 30.
+These scores are from behavior alone, without the threat lists. Ordinary traffic in the same captures (Windows updates, Office, certificate checks) stayed at 30 or under, apart from one unanswered connection to a Microsoft address with no lookup, at 40.
 
 The points for the v0.7 tags were tuned on 20 of these captures and then checked on 6 held back (one each of FormBook, AgentTesla, AsyncRAT and Amadey, plus Gozi and NetSupport). 5 of the 6 reach medium, against 4 of 6 before. The v0.7 tags were written with FormBook, SquirrelWaffle and AgentTesla in hand, so those rows show what the rules do, not how they'll do on the next family.
 

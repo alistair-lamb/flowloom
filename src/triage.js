@@ -176,13 +176,21 @@
     return null;
   }
 
+  // Operating systems' own connectivity checks, some of which send no user agent. Exempt from that one rule only,
+  // and only for the exact site and page, so a lookalike request elsewhere still counts.
+  const OS_CHECKS = new Set(['www.msftconnecttest.com/connecttest.txt', 'ipv6.msftconnecttest.com/connecttest.txt', 'www.msftncsi.com/ncsi.txt',
+    'captive.apple.com/hotspot-detect.html', 'www.apple.com/library/test/success.html', 'connectivitycheck.gstatic.com/generate_204',
+    'connectivitycheck.android.com/generate_204', 'clients3.google.com/generate_204', 'www.google.com/gen_204', 'detectportal.firefox.com/canonical.html',
+    'detectportal.firefox.com/success.txt', 'connectivity-check.ubuntu.com/', 'nmcheck.gnome.org/check_network_status.txt']);
+  const osCheck = (h) => OS_CHECKS.has((h.host || '').replace(/:\d+$/, '').toLowerCase() + (h.uri || '').split('?')[0]);
+
   // What the requests' user agents say about a conversation to a public server.
   function userAgents(c) {
     const out = {};
     for (const f of c.flows) {
       for (const h of f.http || []) {
         if (h.method === 'CONNECT') continue;   // proxies get no user agent from many clients
-        if (!h.ua) { if (!h.cut) out.none = true; continue; }
+        if (!h.ua) { if (!h.cut && !osCheck(h)) out.none = true; continue; }
         if (!out.script) out.script = scriptOf(h.ua);
         if (!out.old) out.old = oldBrowser(h.ua, h.t);
       }
