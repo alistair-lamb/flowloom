@@ -1,6 +1,6 @@
 {
   "name": "flowloom",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Offline pcap/pcapng to animated Sankey traffic visualizer. Runs entirely in the browser.",
   "license": "MIT",
   "private": true,
