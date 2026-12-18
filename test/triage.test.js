@@ -49,9 +49,9 @@ assert.deepStrictEqual(ids([flow({ s: '192.168.1.9' })]), [], 'private address')
 assert.deepStrictEqual(ids([flow({ sp: 53, svc: '53/udp', proto: 17 })]), [], 'DNS itself');
 assert.deepStrictEqual(ids([flow({ proto: 1, svc: 'icmp' })]), [], 'ICMP');
 
-assert.deepStrictEqual(ids([flow({ http: [{ method: 'POST', host: '203.0.113.9' }] })], { dnsSeen: false }), ['no-dns', 'http'], 'a bare IP in the Host header proves it');
-assert.deepStrictEqual(ids([flow({ http: [{ method: 'GET', host: '203.0.113.9:8080' }] })], { dnsSeen: false }), ['no-dns', 'http']);
-assert.deepStrictEqual(ids([flow({ http: [{ method: 'GET', host: 'example.com' }] })], { dnsSeen: false }), ['http']);
+assert.deepStrictEqual(ids([flow({ http: [{ method: 'POST', host: '203.0.113.9', ua: 'Mozilla/5.0' }] })], { dnsSeen: false }), ['no-dns', 'http'], 'a bare IP in the Host header proves it');
+assert.deepStrictEqual(ids([flow({ http: [{ method: 'GET', host: '203.0.113.9:8080', ua: 'Mozilla/5.0' }] })], { dnsSeen: false }), ['no-dns', 'http']);
+assert.deepStrictEqual(ids([flow({ http: [{ method: 'GET', host: 'example.com', ua: 'Mozilla/5.0' }] })], { dnsSeen: false }), ['http']);
 
 // check-ins inside one connection
 const ticks = (n, step, extra = []) => Array.from({ length: n }, (_, i) => i * step + (i % 3) * 0.1).concat(extra).sort((a, b) => a - b);
@@ -104,7 +104,30 @@ assert.deepStrictEqual(ids([flow()], { names: { '203.0.113.9': ['notduckdns.org'
 assert.deepStrictEqual(ids([flow({ bc: 2e6, bs: 1e5 })], named), ['upload']);
 assert.deepStrictEqual(ids([flow({ bc: 2e6, bs: 1e6 })], named), []);
 assert.deepStrictEqual(ids([flow({ bc: 6e5 }), flow({ bc: 6e5 })], named), ['upload'], 'sessions add up');
-assert.deepStrictEqual(ids([flow({ http: [{ method: 'GET' }] })], named), ['http']);
+assert.deepStrictEqual(ids([flow({ http: [{ method: 'GET', ua: 'Mozilla/5.0' }] })], named), ['http']);
+
+// user agents
+const at = Date.parse('2026-12-01T00:00:00Z') / 1000;
+const asked = (ua, o) => [flow(Object.assign({ sp: 80, svc: '80/tcp', http: [{ t: at, method: 'GET', host: 'example.com', uri: '/', ua }] }, o))];
+const chrome = (v) => `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v}.0.0.0 Safari/537.36`;
+assert.deepStrictEqual(ids(asked(null), named), ['no-ua', 'http']);
+assert.deepStrictEqual(ids(asked(''), named), ['no-ua', 'http'], 'Zeek logs a missing one as empty');
+assert.deepStrictEqual(ids([flow({ sp: 80, svc: '80/tcp', http: [{ t: at, method: 'GET', uri: '/', ua: null, cut: true }] })], named), ['http'], 'the headers went on in the next packet');
+assert.deepStrictEqual(ids(asked(null, { s: '192.168.1.9' }), named), ['http'], 'devices at home');
+assert.deepStrictEqual(ids(asked('curl/8.4.0'), named), ['script-ua', 'http']);
+assert.deepStrictEqual(ids(asked('Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1.19041.1'), named), ['script-ua', 'http']);
+assert.deepStrictEqual(ids(asked('Homebrew/4.2.0 (Macintosh; arm64 Mac OS X 14.2) curl/8.4.0'), named), ['http'], 'a package manager names itself');
+assert.deepStrictEqual(judge1(asked('python-requests/2.31.0'), named).tags[0].tool, 'Python');
+assert.deepStrictEqual(ids(asked(chrome(142)), named), ['http'], 'current');
+assert.deepStrictEqual(ids(asked(chrome(135)), named), ['http'], 'under two years old');
+assert.deepStrictEqual(ids(asked(chrome(70)), named), ['old-browser', 'http']);
+assert.deepStrictEqual(judge1(asked(chrome(70)), named).tags[0].browser, { name: 'Chrome', v: 70, year: 2018 });
+assert.deepStrictEqual(judge1(asked(chrome(190)), named).tags[0].browser, { name: 'Chrome', v: 190, future: true });
+assert.deepStrictEqual(ids(asked('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:91.0) Gecko/20100101 Firefox/91.0'), named), ['old-browser', 'http']);
+assert.deepStrictEqual(ids(asked('Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)'), named), ['old-browser', 'http']);
+assert.deepStrictEqual(ids(asked('Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 10.0; Win64; x64; Trident/7.0; .NET4.0C; .NET4.0E)'), named), ['http'], 'Windows apps still send this');
+assert.deepStrictEqual(ids(asked('Mozilla/5.0 (Windows NT 10.0; Trident/7.0; rv:11.0) like Gecko'), named), ['http'], 'and this');
+assert.strictEqual(T.oldBrowser(chrome(70), 0), null, 'no real clock, no verdict');
 
 // score
 const judge = judge1;

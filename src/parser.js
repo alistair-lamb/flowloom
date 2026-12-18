@@ -156,7 +156,8 @@
       const m = head.match(re);
       return m ? m[1].trim() : null;
     };
-    return { method, uri: parts[1].slice(0, 400), host: hdr('Host'), ua: hdr('User-Agent') };
+    // cut: the headers run past this packet, so a missing header may just be in the next one
+    return { method, uri: parts[1].slice(0, 400), host: hdr('Host'), ua: hdr('User-Agent'), cut: head.indexOf('\r\n\r\n') < 0 };
   }
 
   function dnsName(b, start, msgStart, end) {
@@ -481,7 +482,7 @@
             const h = parseHTTP(b, pay, payEnd);
             if (h) {
               if (!f.http) f.http = [];
-              if (f.http.length < 50) f.http.push({ t: ts, method: h.method, host: h.host, uri: h.uri, ua: h.ua });
+              if (f.http.length < 50) f.http.push({ t: ts, method: h.method, host: h.host, uri: h.uri, ua: h.ua, cut: h.cut });
               if (h.host) learnName(f.s, h.host.replace(/:\d+$/, '').toLowerCase(), 'http');
             }
           }

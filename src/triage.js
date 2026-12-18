@@ -10,7 +10,8 @@
   // Threat lists only ever add: no list knows everything, so behavior alone can still reach 100.
   const KNOWN = { 'known-cert': 60, 'known-bad': 40, 'bad-network': 30 };
   const POINTS = {
-    ...KNOWN, 'no-dns': 40, periodic: 25, 'plain-443': 25, 'self-signed': 25, 'long-cert': 25, jittered: 20, heartbeat: 20, 'no-sni': 20, 'dyn-dns': 20, 'tls-port': 15, upload: 15, 'same-size': 10, http: 10,
+    ...KNOWN, 'no-dns': 40, periodic: 25, 'plain-443': 25, 'self-signed': 25, 'long-cert': 25, jittered: 20, heartbeat: 20, 'no-sni': 20, 'dyn-dns': 20,
+    'no-ua': 20, 'tls-port': 15, upload: 15, 'script-ua': 15, 'old-browser': 15, 'same-size': 10, http: 10,
   };
   const HIGH = 60, MEDIUM = 40;
 
@@ -114,6 +115,80 @@
     return new Set(text.split('\n').map((l) => l.trim().toLowerCase()).filter((l) => l && l[0] !== '#'));
   }
 
+  // ------------------------------------------------------------------ user agents
+  // Only plain HTTP shows them; TLS hides them.
+
+  // When each browser version came out, to tell how old a claimed one is. Between two rows it's a straight line;
+  // after the last, a new version every four weeks. IE only counts without a Trident token: Windows apps still send
+  // "MSIE 7.0 ... Trident/7.0" today, but a bare MSIE 6 or 7 really is from the XP years.
+  const DAY = 86400;
+  const RELEASES = {
+    Chrome: [[1, '2008-12-11'], [10, '2011-03-08'], [20, '2012-06-26'], [30, '2013-10-01'], [40, '2015-01-21'], [50, '2016-04-13'],
+      [60, '2017-07-25'], [70, '2018-10-16'], [80, '2020-02-04'], [90, '2021-04-14'], [100, '2022-03-29'], [110, '2023-02-07'],
+      [120, '2023-12-05'], [130, '2024-10-15'], [140, '2025-09-02']],
+    Firefox: [[4, '2011-03-22'], [10, '2012-01-31'], [20, '2013-04-02'], [30, '2014-06-10'], [40, '2015-08-11'], [50, '2016-11-15'],
+      [60, '2018-05-09'], [70, '2019-10-22'], [80, '2020-06-30'], [90, '2021-04-19'], [100, '2022-05-03'], [110, '2023-02-14'],
+      [120, '2023-11-21'], [130, '2024-09-03'], [140, '2025-06-24']],
+    'Internet Explorer': [[5, '1999-03-18'], [6, '2001-08-27'], [7, '2006-10-18']],
+  };
+  for (const rows of Object.values(RELEASES)) for (const r of rows) r[1] = Date.parse(r[1] + 'T00:00:00Z') / 1000;
+  function released(name, v) {
+    const rows = RELEASES[name];
+    if (v < rows[0][0]) return null;
+    for (let i = 1; i < rows.length; i++) {
+      const [v0, t0] = rows[i - 1], [v1, t1] = rows[i];
+      if (v <= v1) return t0 + (t1 - t0) * (v - v0) / (v1 - v0);
+    }
+    if (name === 'Internet Explorer') return null;
+    const [vn, tn] = rows[rows.length - 1];
+    return tn + (v - vn) * 28 * DAY;
+  }
+  function browserOf(ua) {
+    let m = /\bFirefox\/(\d+)\./.exec(ua);
+    if (m) return { name: 'Firefox', v: +m[1] };
+    m = /\bChrome\/(\d+)\./.exec(ua);
+    if (m) return { name: 'Chrome', v: +m[1] };
+    m = /\bMSIE (\d+)\.\d/.exec(ua);
+    if (m && !/Trident\//.test(ua)) return { name: 'Internet Explorer', v: +m[1] };
+    return null;
+  }
+  // A browser version over two years older than the request, or one that hadn't come out yet.
+  function oldBrowser(ua, t) {
+    if (!(t > 1.2e9)) return null;   // no real clock
+    const b = browserOf(ua);
+    const at = b && released(b.name, b.v);
+    if (!at) return null;
+    if (at < t - 730 * DAY) return { ...b, year: new Date(at * 1000).getUTCFullYear() };
+    if (at > t + 90 * DAY) return { ...b, future: true };
+    return null;
+  }
+
+  // Scripting tools and libraries. A package manager or updater names itself instead, so it doesn't match.
+  const SCRIPTS = [
+    [/^curl\//i, 'curl'], [/^Wget\//i, 'Wget'], [/^python-requests\//i, 'Python'], [/^Python-urllib\//i, 'Python'], [/^python-httpx\//i, 'Python'],
+    [/^aiohttp\//i, 'Python'], [/^PycURL\//i, 'Python'], [/WindowsPowerShell\//, 'PowerShell'], [/^PowerShell\//i, 'PowerShell'],
+    [/WinHttp\.WinHttpRequest/i, 'a Windows script'], [/^Go-http-client\//, 'Go'], [/^Java\//, 'Java'], [/^libwww-perl\//, 'Perl'],
+    [/^Ruby$/, 'Ruby'], [/^Nim httpclient/, 'Nim'], [/^AutoIt$/i, 'AutoIt'], [/HeadlessChrome\//, 'headless Chrome'],
+    [/^(axios|node-fetch|undici)\b/i, 'Node.js'],
+  ];
+  function scriptOf(ua) {
+    for (const [re, name] of SCRIPTS) if (re.test(ua)) return name;
+    return null;
+  }
+
+  // What the requests' user agents say about a conversation to a public server.
+  function userAgents(c) {
+    const out = {};
+    for (const f of c.flows) {
+      for (const h of f.http || []) {
+        if (!h.ua) { if (!h.cut) out.none = true; continue; }
+        if (!out.script) out.script = scriptOf(h.ua);
+        if (!out.old) out.old = oldBrowser(h.ua, h.t);
+      }
+    }
+    return out;
+  }
+
   const PROTO = { 1: 'icmp', 2: 'igmp', 6: 'tcp', 17: 'udp', 41: 'ipv6', 47: 'gre', 50: 'esp', 51: 'ah', 58: 'icmp6', 89: 'ospf', 132: 'sctp' };
   function isGroupIP(ip) {
     return /^(22[4-9]|23\d)\./.test(ip) || ip === '255.255.255.255' || /^ff[0-9a-f]{2}:/i.test(ip);
@@ -170,6 +245,10 @@
       if (tls.some((f) => f.tls === 'full') && !tls.some((f) => f.sni) && !MAIL_PORTS.has(c.sp)) tags.push({ id: 'no-sni', warn: true });
       if (tls.length && !TLS_PORTS.has(c.sp)) tags.push({ id: 'tls-port', warn: true });
       if (ctx.dynDns && (ctx.names[c.s] || []).some((n) => inDomains(n, ctx.dynDns))) tags.push({ id: 'dyn-dns', warn: true });
+      const ua = userAgents(c);
+      if (ua.none) tags.push({ id: 'no-ua', warn: true });
+      if (ua.script) tags.push({ id: 'script-ua', warn: true, tool: ua.script });
+      if (ua.old) tags.push({ id: 'old-browser', warn: true, browser: ua.old });
     }
     const beat = c.grp ? null : heartbeat(c);
     if (beat) tags.push({ id: 'heartbeat', warn: !isPrivate(c.s) && !ctx.names[c.s] });   // chat apps do this too, so a known name makes it a detail
@@ -204,7 +283,7 @@
     return out;
   }
 
-  const api = { POINTS, KNOWN, HIGH, analyze, label, isGroupIP, convKey, periodicity, rhythm, isPrivate, inDomains, parseDomains };
+  const api = { POINTS, KNOWN, HIGH, analyze, oldBrowser, scriptOf, label, isGroupIP, convKey, periodicity, rhythm, isPrivate, inDomains, parseDomains };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.FlowloomTriage = api;
 })(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);

@@ -865,6 +865,9 @@
     upload: () => 'upload heavy',
     'same-size': () => 'same-size check-ins',
     http: () => 'cleartext HTTP',
+    'no-ua': () => 'no user agent',
+    'script-ua': (t, g) => 'sent by ' + g.tool,
+    'old-browser': (t, g) => 'claims ' + g.browser.name + ' ' + g.browser.v + (g.browser.future ? ', newer than the capture' : ', from ' + g.browser.year),
   };
   function tagsFor(c) {
     const t = D.triage.get(c.key);
@@ -889,6 +892,9 @@
     upload: 'Over 1 MB sent, and more than three times what came back.',
     'same-size': 'Nearly every session sent the same small amount.',
     http: 'Requests are readable on the wire.',
+    'no-ua': 'A request didn\'t say what sent it. Browsers and most apps do; quick malware often doesn\'t.',
+    'script-ua': 'Sent by a script or command-line tool, not a browser.',
+    'old-browser': 'Malware often copies a browser string once and never updates it. Old smart TVs do this too.',
   };
   function scorePill(c) {
     const t = D.triage.get(c.key);
