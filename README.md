@@ -87,6 +87,7 @@ The score adds up a conversation's tags and stops at 100. Click a conversation t
 | `no-sni` | 20 | TLS without a server name, judged only when the whole ClientHello was captured |
 | `dyn-dns` | 20 | the destination has a dynamic DNS or tunnel name |
 | `no-ua` | 20 | an HTTP request to a public server didn't say what sent it, judged only when its headers were captured whole |
+| `same-path` | 20 | one client asked three or more sites for the same page, the way FormBook hides among decoys |
 | `tls-port` | 15 | TLS on a port that rarely carries it |
 | `upload` | 15 | over 1 MB sent, and more than three times what came back |
 | `script-ua` | 15 | the user agent is a scripting tool or library, like curl, Python or PowerShell |

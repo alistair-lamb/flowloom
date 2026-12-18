@@ -11,7 +11,7 @@
   const KNOWN = { 'known-cert': 60, 'known-bad': 40, 'bad-network': 30 };
   const POINTS = {
     ...KNOWN, 'no-dns': 40, periodic: 25, 'plain-443': 25, 'self-signed': 25, 'long-cert': 25, jittered: 20, heartbeat: 20, 'no-sni': 20, 'dyn-dns': 20,
-    'no-ua': 20, 'tls-port': 15, upload: 15, 'script-ua': 15, 'old-browser': 15, 'same-size': 10, http: 10,
+    'no-ua': 20, 'same-path': 20, 'tls-port': 15, upload: 15, 'script-ua': 15, 'old-browser': 15, 'same-size': 10, http: 10,
   };
   const HIGH = 60, MEDIUM = 40;
 
@@ -189,6 +189,56 @@
     return out;
   }
 
+  // One client asking several different sites for the same page, the way FormBook hides its real server among
+  // decoys. "/" and everyday files (icons, robots.txt, connectivity checks) don't count. Returns, per client, the
+  // paths it asked of SITES or more hosts, with how many.
+  const SITES = 3;
+  const EVERYDAY = /(^\/$)|\.(ico|png|jpe?g|gif|svg|webp|css|js|txt|xml|crl|crt|cab)$|^\/(generate_204|hotspot-detect\.html|success\.html)$/i;
+  function pathOf(uri) {
+    const q = uri.search(/[?#]/);
+    return q < 0 ? uri : uri.slice(0, q);
+  }
+  function sharedPaths(convs) {
+    const seen = new Map();   // client -> path -> Set of hosts
+    for (const c of convs.values()) {
+      if (c.grp || isPrivate(c.s)) continue;
+      for (const f of c.flows) {
+        for (const h of f.http || []) {
+          if (!h.uri || h.uri[0] !== '/') continue;
+          const path = pathOf(h.uri);
+          if (path.length < 3 || EVERYDAY.test(path)) continue;
+          const host = (h.host || c.s).replace(/:\d+$/, '').toLowerCase();
+          let paths = seen.get(f.c);
+          if (!paths) seen.set(f.c, paths = new Map());
+          let hosts = paths.get(path);
+          if (!hosts) paths.set(path, hosts = new Set());
+          if (hosts.size < 100) hosts.add(host);
+        }
+      }
+    }
+    const out = new Map();
+    for (const [client, paths] of seen) {
+      for (const [path, hosts] of paths) {
+        if (hosts.size < SITES) continue;
+        if (!out.has(client)) out.set(client, new Map());
+        out.get(client).set(path, hosts.size);
+      }
+    }
+    return out;
+  }
+  function samePath(c, shared) {
+    let best = null;
+    for (const f of c.flows) {
+      const paths = shared.get(f.c);
+      if (!paths) continue;
+      for (const h of f.http || []) {
+        const n = h.uri && paths.get(pathOf(h.uri));
+        if (n && (!best || n > best.sites)) best = { path: pathOf(h.uri), sites: n };
+      }
+    }
+    return best;
+  }
+
   const PROTO = { 1: 'icmp', 2: 'igmp', 6: 'tcp', 17: 'udp', 41: 'ipv6', 47: 'gre', 50: 'esp', 51: 'ah', 58: 'icmp6', 89: 'ospf', 132: 'sctp' };
   function isGroupIP(ip) {
     return /^(22[4-9]|23\d)\./.test(ip) || ip === '255.255.255.255' || /^ff[0-9a-f]{2}:/i.test(ip);
@@ -225,7 +275,7 @@
     return med < 5000 && sent.filter((x) => Math.abs(x - med) <= med * 0.1).length / sent.length >= 0.8;
   }
 
-  function triage(c, ctx, reached) {
+  function triage(c, ctx, reached, shared) {
     let periodic = periodicity(c.flows.map((f) => f.first));
     if (periodic && !periodic.steady && median(c.flows.map((f) => f.bc + f.bs)) > SMALL) periodic = null;
     const tags = [];
@@ -249,6 +299,8 @@
       if (ua.none) tags.push({ id: 'no-ua', warn: true });
       if (ua.script) tags.push({ id: 'script-ua', warn: true, tool: ua.script });
       if (ua.old) tags.push({ id: 'old-browser', warn: true, browser: ua.old });
+      const same = samePath(c, shared);
+      if (same) tags.push({ id: 'same-path', warn: true, ...same });
     }
     const beat = c.grp ? null : heartbeat(c);
     if (beat) tags.push({ id: 'heartbeat', warn: !isPrivate(c.s) && !ctx.names[c.s] });   // chat apps do this too, so a known name makes it a detail
@@ -278,8 +330,9 @@
       reached = new Set();
       for (const c of convs.values()) if (c.sp !== 53) for (const n of ctx.names[c.s] || []) reached.add(n);
     }
+    const shared = sharedPaths(convs);
     const out = new Map();
-    for (const [key, c] of convs) out.set(key, triage(c, ctx, reached));
+    for (const [key, c] of convs) out.set(key, triage(c, ctx, reached, shared));
     return out;
   }
 
