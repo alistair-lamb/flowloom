@@ -63,7 +63,7 @@
     out.tlsv = orNull(f.tlsv, num);
     out.beats = orNull(f.beats, (v) => list(v, num));
     out.icmp = orNull(f.icmp, (v) => map(v, num));
-    out.http = orNull(f.http, (v) => list(v, (h) => { h = obj(h); return { t: num(h.t), method: String(h.method), host: str(h.host), uri: String(h.uri), ua: str(h.ua) }; }));
+    out.http = orNull(f.http, (v) => list(v, (h) => { h = obj(h); return { t: num(h.t), method: String(h.method), host: str(h.host), uri: String(h.uri), ua: str(h.ua), cut: !!h.cut }; }));
     out.dns = orNull(f.dns, (v) => list(v, (q) => { q = obj(q); return { t: num(q.t), qname: String(q.qname), qtype: String(q.qtype), answers: list(q.answers, String), rcode: num(q.rcode), done: !!q.done }; }));
     out.cert = orNull(f.cert, (v) => { v = obj(v); return { subject: String(v.subject), issuer: String(v.issuer), self: !!v.self, from: orNull(v.from, num), to: orNull(v.to, num), names: list(v.names, String, 50), sha256: hexOnly(v.sha256), sha1: hexOnly(v.sha1) }; });
     return out;

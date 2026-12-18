@@ -74,7 +74,7 @@ assert.strictEqual(tags([flow({ ...at, sni: 'c2.evil.com' })]), 'known-bad+40 ev
 assert.strictEqual(tags([flow({ ...at, sni: 'notevil.com' })]), '');
 assert.strictEqual(tags([flow(at)], { '8.1.2.3': ['evil.com'] }), 'known-bad+40 evil.com', 'known from DNS');
 assert.strictEqual(tags([flow({ ...at, sni: 'nice.com' })], { '8.1.2.3': ['nice.com', 'evil.com'] }), '', 'two sites on one address');
-const http = (host, uri) => flow({ ...at, sp: 80, svc: '80/tcp', http: [{ host, uri, method: 'GET' }] });
+const http = (host, uri) => flow({ ...at, sp: 80, svc: '80/tcp', http: [{ host, uri, method: 'GET', ua: 'Mozilla/5.0' }] });
 assert.strictEqual(tags([http('hacked.org', '/wp-content/gate.php?id=7')]), 'known-bad+40 hacked.org/wp-content/gate.php');
 assert.strictEqual(tags([http('hacked.org', '/index.html')]), '', 'the rest of a hacked site is fine');
 const dns = flow({ s: '10.0.0.1', sp: 53, proto: 17, svc: '53/udp', dns: [{ qname: 'Evil.com', qtype: 'A', answers: [] }] });
