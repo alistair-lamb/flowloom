@@ -8,11 +8,26 @@
   const Session = need('FlowloomSession', './session.js');
   const Zeek = need('FlowloomZeek', './zeek.js');
 
+  // The file read in 8 MB slices. Safari's File.stream() can fail on big files ("The I/O read operation failed"),
+  // while slices read fine in every browser.
+  const SLICE = 8 << 20;
+  function slices(blob) {
+    let at = 0;
+    return new ReadableStream({
+      async pull(c) {
+        if (at >= blob.size) { c.close(); return; }
+        const end = Math.min(at + SLICE, blob.size);
+        c.enqueue(new Uint8Array(await blob.slice(at, end).arrayBuffer()));
+        at = end;
+      },
+    });
+  }
+
   // The file as a stream of pieces, unzipped if need be, with the first piece already read.
   async function start(blob) {
     const two = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
     const zipped = two[0] === 0x1f && two[1] === 0x8b;
-    const reader = (zipped ? blob.stream().pipeThrough(new DecompressionStream('gzip')) : blob.stream()).getReader();
+    const reader = (zipped ? slices(blob).pipeThrough(new DecompressionStream('gzip')) : slices(blob)).getReader();
     let first = new Uint8Array(0);
     while (first.length < 64) {
       const { value, done } = await reader.read();

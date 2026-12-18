@@ -85,7 +85,7 @@
         if (m.type === 'pong') { ready = true; clearTimeout(fallback); w.postMessage(files); }
         else if (m.type === 'progress') onProg(m.p, m.n);
         else if (m.type === 'done') { w.terminate(); res(m.r); }
-        else if (m.type === 'error') { w.terminate(); rej(new Error(m.message)); }
+        else if (m.type === 'error') { w.terminate(); if (/read/i.test(m.message)) mainThread().then(res, rej); else rej(new Error(m.message)); }   // some browsers won't let a worker read the file: try the page
       };
       w.postMessage('ping');
     });
