@@ -84,7 +84,7 @@ The score adds up a conversation's tags and stops at 100. Click a conversation t
 | `long-cert` | 25 | the certificate is valid for longer than any public authority may issue (over five years) |
 | `plain-443` | 25 | something other than TLS on port 443 |
 | `jittered` | 20 | sessions start on a timer with random jitter, and each one is small |
-| `heartbeat` | 20 | a timer is ticking inside one open connection |
+| `heartbeat` | 20 | a timer is ticking inside one open connection, TCP or QUIC |
 | `no-sni` | 20 | TLS without a server name, judged only when the whole ClientHello was captured |
 | `dyn-dns` | 20 | the destination has a dynamic DNS or tunnel name |
 | `no-ua` | 20 | an HTTP request to a public server didn't say what sent it, judged only when its headers were captured whole |
@@ -255,7 +255,6 @@ Source lives in `src/`: `parser.js` (pure JS, also runs under Node), `quic.js`, 
 ## Roadmap
 
 - Two captures side by side, to see what's new
-- Beacons inside QUIC connections
 - Flow records from other tools (CSV, NetFlow)
 
 ## Background

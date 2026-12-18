@@ -307,7 +307,7 @@
         s: clientIsSrc ? dst : src, sp: clientIsSrc ? dport : sport,
         first: ts, last: ts, pc: 0, ps: 0, bc: 0, bs: 0,
         syn: false, fin: false, rst: false, synack: false, peek: 0,
-        sni: null, alpn: null, tls: null, ja4: null, tlsv: null, cert: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, binUp: -1, binDown: -1, isn: -1, sisn: -1, server: null, opens: null, beats: null, up: 0, login: null, user: false, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
+        sni: null, alpn: null, tls: null, ja4: null, tlsv: null, cert: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, binUp: -1, binDown: -1, isn: -1, sisn: -1, server: null, opens: null, beats: null, up: 0, down: 0, login: null, user: false, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
       };
       idx = flows.length;
       flows.push(f);
@@ -466,6 +466,15 @@
           if (payEnd - pay > 1) {
             if (!f.beats) f.beats = [ts];
             else if (ts - f.up > 1 && f.beats.length < 1000) f.beats.push(ts);
+            f.up = ts;
+          }
+        } else if (proto === 17 && f.sp === 443) {
+          // QUIC the same way. Here even an acknowledgement carries a payload, so a packet that answers the server
+          // within a quarter of a second is a reply, not the client speaking up. Pings count: they are a timer too.
+          if (!c2s) f.down = ts;
+          else {
+            if (!f.beats) f.beats = [ts];
+            else if (ts - f.up > 1 && ts - f.down > 0.25 && f.beats.length < 1000) f.beats.push(ts);
             f.up = ts;
           }
         }
@@ -686,7 +695,7 @@
       const resolved = Array.from(names).filter(([, m]) => Array.from(m.values()).includes('dns')).map(([ip]) => ip);
       const macObj = {};
       for (const [ip, m] of macs) macObj[ip] = m;
-      for (const f of flows) { delete f.peek; delete f.hello; delete f.early; delete f.quic; delete f.binUp; delete f.binDown; delete f.isn; delete f.sisn; delete f.server; delete f.up; delete f.user; if (f.beats && f.beats.length < 8) f.beats = null; }
+      for (const f of flows) { delete f.peek; delete f.hello; delete f.early; delete f.quic; delete f.binUp; delete f.binDown; delete f.isn; delete f.sisn; delete f.server; delete f.up; delete f.down; delete f.user; if (f.beats && f.beats.length < 8) f.beats = null; }
       meta.l2 = Object.fromEntries(Array.from(l2).sort((x, y) => y[1] - x[1]));
       const arpOut = { requests: arp.requests, replies: arp.replies, gratuitous: arp.gratuitous, probes: arp.probes, hosts: arp.bind.size, conflicts: [] };
       for (const [ip, m] of arp.bind) {
