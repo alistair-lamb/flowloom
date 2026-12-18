@@ -65,6 +65,26 @@ assert.deepStrictEqual(tcp(Array.from({ length: 10 }, (_, i) => [i * 5, text])).
 assert.strictEqual(tcp(Array.from({ length: 10 }, (_, i) => [i * 5, [0]])).beats, null, 'TCP keep-alives do not count');
 assert.strictEqual(tcp(Array.from({ length: 5 }, (_, i) => [i * 5, text])).beats, null, 'too few to keep');
 
+// QUIC: the client speaking up on a timer, but not when it only answers the server
+function udp(pkts) {   // [time, from client?, size]
+  const parts = [Buffer.from('d4c3b2a1020004000000000000000000ffff000001000000', 'hex')];
+  for (const [t, up, size] of pkts) {
+    const ends = up ? [192, 168, 1, 5, 203, 0, 113, 9] : [203, 0, 113, 9, 192, 168, 1, 5];
+    const ports = up ? [...u16(50000), ...u16(443)] : [...u16(443), ...u16(50000)];
+    const frame = Buffer.from([...Array(12).fill(2), 8, 0, 0x45, 0, ...u16(28 + size), 0, 0, 0, 0, 64, 17, 0, 0, ...ends,
+      ...ports, ...u16(8 + size), 0, 0, ...Array(size).fill(0x40)]);
+    const h = Buffer.alloc(16);
+    h.writeUInt32LE(1000 + Math.floor(t), 0); h.writeUInt32LE(Math.round((t % 1) * 1e6), 4); h.writeUInt32LE(frame.length, 8); h.writeUInt32LE(frame.length, 12);
+    parts.push(h, frame);
+  }
+  const b = Buffer.concat(parts);
+  return P.parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)).flows.find((f) => f.sp === 443);
+}
+const pings = Array.from({ length: 10 }, (_, i) => [[i * 15, true, 25], [i * 15 + 0.1, false, 29]]).flat();
+assert.strictEqual(udp(pings).beats.length, 10, 'a ping every 15 s, each answered');
+const pushed = Array.from({ length: 10 }, (_, i) => [[i * 15, false, 900], [i * 15 + 0.02, true, 30]]).flat();
+assert.strictEqual(udp(pushed).beats, null, 'the server sets this pace; the client only acknowledges');
+
 // sign-ins sent in the clear, and HTTP headers cut off by the end of a packet
 const say = (...lines) => tcp(lines.map((l, i) => [i, [...Buffer.from(l + '\r\n')]]));
 assert.strictEqual(say('EHLO pc', 'AUTH login c2hpcHBpbmc=').login, 'SMTP');
