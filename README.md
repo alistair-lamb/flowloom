@@ -77,7 +77,7 @@ The score adds up a conversation's tags and stops at 100. Click a conversation t
 
 | Tag | Points | Set when |
 |---|---|---|
-| `no-dns` | 40 | a public IP is contacted without looking up a name first, or an HTTP request names the bare IP as its host |
+| `no-dns` | 40 | a public IP is contacted without looking up a name first, or an HTTP request names the bare IP as its host. Not counted for public DNS resolvers like 1.1.1.1 or for video calls (STUN) |
 | `clear-login` | 30 | a password went to a public mail or FTP server unencrypted (SMTP or POP3 AUTH, FTP USER and PASS, IMAP LOGIN) |
 | `periodic` | 25 | sessions start on a steady timer |
 | `self-signed` | 25 | the server's certificate vouches for itself |
@@ -85,11 +85,11 @@ The score adds up a conversation's tags and stops at 100. Click a conversation t
 | `plain-443` | 25 | something other than TLS on port 443 |
 | `jittered` | 20 | sessions start on a timer with random jitter, and each one is small |
 | `heartbeat` | 20 | a timer is ticking inside one open connection, TCP or QUIC |
-| `no-sni` | 20 | TLS without a server name, judged only when the whole ClientHello was captured |
+| `no-sni` | 20 | TLS without a server name, judged only when the whole ClientHello was captured. Not counted for public DNS resolvers |
 | `dyn-dns` | 20 | the destination has a dynamic DNS or tunnel name |
 | `no-ua` | 20 | an HTTP request to a public server didn't say what sent it, judged only when its headers were captured whole |
 | `same-path` | 20 | one client asked three or more sites for the same page, the way FormBook hides among decoys |
-| `tls-port` | 15 | TLS on a port that rarely carries it |
+| `tls-port` | 15 | TLS on a port that rarely carries it, unless it runs inside a proxy tunnel (HTTP CONNECT) |
 | `upload` | 15 | over 1 MB sent, and more than three times what came back |
 | `script-ua` | 15 | the user agent is a scripting tool or library, like curl, Python or PowerShell |
 | `old-browser` | 15 | the user agent claims a browser version over two years older than the capture, or one that hadn't come out yet |
@@ -101,7 +101,7 @@ The score adds up a conversation's tags and stops at 100. Click a conversation t
 
 60 and up is high, 40 and up is medium. No behavior scores high on its own; only a known malware certificate does. The last three tags come from [threat lists](#threat-intel) and only ever add to the score. No list has everything, so behavior alone can still reach 100. Tags are worked out over the whole capture, so filtering or zooming in doesn't change them.
 
-**It ranks leads. It doesn't give verdicts.** A video call to a bare IP scores 40, and malware that blends in can score 0.
+**It ranks leads. It doesn't give verdicts.** A web app polling on a timer can score 25, and malware that blends in can score 0.
 
 ### What it was tested on
 
