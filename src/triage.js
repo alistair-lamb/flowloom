@@ -10,8 +10,8 @@
   // Threat lists only ever add: no list knows everything, so behavior alone can still reach 100.
   const KNOWN = { 'known-cert': 60, 'known-bad': 40, 'bad-network': 30 };
   const POINTS = {
-    ...KNOWN, 'no-dns': 40, 'clear-login': 30, periodic: 25, 'plain-443': 25, 'self-signed': 25, 'long-cert': 25, jittered: 20, heartbeat: 20, 'no-sni': 20, 'dyn-dns': 20,
-    'no-ua': 20, 'same-path': 20, 'tls-port': 15, upload: 15, 'script-ua': 15, 'old-browser': 15, 'same-size': 10, http: 10,
+    ...KNOWN, 'no-dns': 40, 'clear-login': 40, 'same-path': 30, periodic: 25, 'plain-443': 25, 'self-signed': 25, 'long-cert': 25, jittered: 20,
+    heartbeat: 20, 'no-sni': 20, 'dyn-dns': 20, 'no-ua': 20, 'tls-port': 15, upload: 15, 'old-browser': 15, 'script-ua': 10, 'same-size': 10, http: 10,
   };
   const HIGH = 60, MEDIUM = 40;
 

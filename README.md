@@ -78,7 +78,8 @@ The score adds up a conversation's tags and stops at 100. Click a conversation t
 | Tag | Points | Set when |
 |---|---|---|
 | `no-dns` | 40 | a public IP is contacted without looking up a name first, or an HTTP request names the bare IP as its host. Not counted for public DNS resolvers like 1.1.1.1 or for video calls (STUN) |
-| `clear-login` | 30 | a password went to a public mail or FTP server unencrypted (SMTP or POP3 AUTH, FTP USER and PASS, IMAP LOGIN) |
+| `clear-login` | 40 | a password went to a public mail or FTP server unencrypted (SMTP or POP3 AUTH, FTP USER and PASS, IMAP LOGIN) |
+| `same-path` | 30 | one client asked three or more sites for the same page, the way FormBook hides among decoys |
 | `periodic` | 25 | sessions start on a steady timer |
 | `self-signed` | 25 | the server's certificate vouches for itself |
 | `long-cert` | 25 | the certificate is valid for longer than any public authority may issue (over five years) |
@@ -88,11 +89,10 @@ The score adds up a conversation's tags and stops at 100. Click a conversation t
 | `no-sni` | 20 | TLS without a server name, judged only when the whole ClientHello was captured. Not counted for public DNS resolvers |
 | `dyn-dns` | 20 | the destination has a dynamic DNS or tunnel name |
 | `no-ua` | 20 | an HTTP request to a public server didn't say what sent it, judged only when its headers were captured whole |
-| `same-path` | 20 | one client asked three or more sites for the same page, the way FormBook hides among decoys |
 | `tls-port` | 15 | TLS on a port that rarely carries it, unless it runs inside a proxy tunnel (HTTP CONNECT) |
 | `upload` | 15 | over 1 MB sent, and more than three times what came back |
-| `script-ua` | 15 | the user agent is a scripting tool or library, like curl, Python or PowerShell |
 | `old-browser` | 15 | the user agent claims a browser version over two years older than the capture, or one that hadn't come out yet |
+| `script-ua` | 10 | the user agent is a scripting tool or library, like curl, Python or PowerShell |
 | `same-size` | 10 | nearly every session sent the same small amount |
 | `http` | 10 | HTTP in the clear |
 | `known-cert` | 60 | the certificate is on a list of malware servers' certificates |
@@ -101,26 +101,35 @@ The score adds up a conversation's tags and stops at 100. Click a conversation t
 
 60 and up is high, 40 and up is medium. No behavior scores high on its own; only a known malware certificate does. The last three tags come from [threat lists](#threat-intel) and only ever add to the score. No list has everything, so behavior alone can still reach 100. Tags are worked out over the whole capture, so filtering or zooming in doesn't change them.
 
-**It ranks leads. It doesn't give verdicts.** A web app polling on a timer can score 25, and malware that blends in can score 0.
+**It ranks leads. It doesn't give verdicts.** A web app polling on a timer can score 25, and malware that blends in can score 0 (see the [blind spot](#what-it-was-tested-on)).
 
 ### What it was tested on
 
-Public malware captures with a documented C2 address, each one mixed into eight minutes of ordinary home browsing:
+Public captures from 26 infections, each scored as it would be inside ordinary traffic that has DNS:
 
-| Capture | What the C2 looks like | Score | Rank |
-|---|---|---|---|
-| [QuasarRAT](https://github.com/corelight/zeek-quasarrat-detector) | TLS on port 1337, self-signed | 100 | 1st |
-| [AsyncRAT family](https://github.com/corelight/zeek-asyncrat-detector), 3 captures | TLS on odd ports, homemade certificates | 80 to 100 | 1st |
-| [Gozi](https://github.com/corelight/zeek-gozi-detector) | several servers | 10 to 65 | 1st, 2nd, and one missed |
-| [STRRAT](https://github.com/corelight/zeek-strrat-detector) | a check-in every 5 s in one connection | 60 | 1st |
-| [LokiBot](https://github.com/brett-fitz/malware-pcap/tree/main/lokibot) | HTTP to a raw IP | 50 | tied 1st with its download server |
-| [Amadey](https://github.com/keithjjones/zeek-amadey-detector), 2 captures | HTTP to a raw IP | 50 | 1st |
-| [NetSupport](https://github.com/corelight/zeek-netsupport-detector) | plain HTTP on port 443 | 35 | 1st |
-| [njRAT](https://github.com/keithjjones/zeek-njrat-detector) | an ngrok tunnel | 20 | tied 2nd |
+| Capture | What the C2 looks like | Score |
+|---|---|---|
+| [QuasarRAT](https://github.com/corelight/zeek-quasarrat-detector) | TLS on port 1337, self-signed | 100 |
+| [AsyncRAT family](https://github.com/corelight/zeek-asyncrat-detector), 3 captures | TLS on odd ports, homemade certificates | 80 to 100 |
+| [FormBook](https://github.com/brett-fitz/malware-pcap/tree/main/formbook), 4 captures | HTTP with no user agent, the same page asked of many decoy sites | 60 to 95 |
+| [Merlin](https://github.com/zeek/zeek/tree/master/testing/btest/Traces/quic) | HTTP/3 over QUIC, a check-in every 15 s in one connection | 80 |
+| [RedLine](https://github.com/brett-fitz/malware-pcap/tree/main/redline), 2 captures | a raw IP on a high port, steady timer | 75 |
+| [Amadey](https://github.com/keithjjones/zeek-amadey-detector), 2 captures | HTTP to a raw IP, no user agent | 70 |
+| [Gozi](https://github.com/corelight/zeek-gozi-detector) | several servers | 65 |
+| [SquirrelWaffle](https://github.com/brett-fitz/malware-pcap/tree/main/squirrelwaffle), 1 of 3 captures | HTTP POSTs with no user agent | 65 |
+| [STRRAT](https://github.com/corelight/zeek-strrat-detector) | a check-in every 5 s in one connection | 60 |
+| [LokiBot](https://github.com/brett-fitz/malware-pcap/tree/main/lokibot) | HTTP to a raw IP | 50 |
+| [AgentTesla](https://github.com/corelight/zeek-agenttesla-detector), 5 captures | stolen data mailed or uploaded by FTP, signing in without encryption | 30 to 50 |
+| [NetSupport](https://github.com/corelight/zeek-netsupport-detector) | plain HTTP on port 443 | 35 |
+| [njRAT](https://github.com/keithjjones/zeek-njrat-detector) | an ngrok tunnel | 20 |
 
-These scores are from behavior alone, without the threat lists. The home browsing itself never scored above 25.
+These scores are from behavior alone, without the threat lists. Ordinary traffic in the same captures (Windows updates, Office, certificate checks) stayed at 30 or under, apart from one unanswered connection to a Microsoft address with no lookup, at 40. Windows' own connectivity check sends no user agent and scores 30.
 
-**It still misses things.** Of 25 captures from infected machines, 6 raised no warning at all (FormBook, SquirrelWaffle and AgentTesla samples). C2 that uses an ordinary domain, a valid certificate and one quiet connection scores 0. Connections already open when the capture began are judged on less. Most of these tags were also written with some of these captures in hand, so the table shows what the rules do, not how they'll do on the next family.
+The points for the v0.7 tags were tuned on 20 of these captures and then checked on 6 held back (one each of FormBook, AgentTesla, AsyncRAT and Amadey, plus Gozi and NetSupport). 5 of the 6 reach medium, against 4 of 6 before. The v0.7 tags were written with FormBook, SquirrelWaffle and AgentTesla in hand, so those rows show what the rules do, not how they'll do on the next family.
+
+**It still misses things.** Two SquirrelWaffle captures raise no warning: their check-ins go over HTTPS to hacked WordPress sites, and TLS hides the missing user agent that gives the third one away. Connections already open when the capture began are judged on less.
+
+**Blind spot: quiet C2 on an ordinary domain.** One connection to a normal-looking name with a valid certificate scores 0, and that's unlikely to change. TLS hides the user agent and the requests, the certificate checks out, and JA4 fingerprints vary too much on real networks to score (6 of 12 seen in everyday traffic were unique to one host). The weak clues left, like a certificate issued days before or a name only one machine ever visits, need TLS 1.2 or a capture of many machines, so they aren't scored. An endpoint tool that can see which process opened the connection is the better place to look.
 
 For beacons, a simulated 60-second timer is caught every time at ±30% jitter and about 80% of the time at ±50%. Randomly timed traffic is mistaken for a beacon less than 2% of the time.
 
