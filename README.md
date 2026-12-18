@@ -78,6 +78,7 @@ The score adds up a conversation's tags and stops at 100. Click a conversation t
 | Tag | Points | Set when |
 |---|---|---|
 | `no-dns` | 40 | a public IP is contacted without looking up a name first, or an HTTP request names the bare IP as its host |
+| `clear-login` | 30 | a password went to a public mail or FTP server unencrypted (SMTP or POP3 AUTH, FTP USER and PASS, IMAP LOGIN) |
 | `periodic` | 25 | sessions start on a steady timer |
 | `self-signed` | 25 | the server's certificate vouches for itself |
 | `long-cert` | 25 | the certificate is valid for longer than any public authority may issue (over five years) |

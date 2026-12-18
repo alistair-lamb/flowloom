@@ -129,6 +129,11 @@ assert.deepStrictEqual(ids(asked('Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 
 assert.deepStrictEqual(ids(asked('Mozilla/5.0 (Windows NT 10.0; Trident/7.0; rv:11.0) like Gecko'), named), ['http'], 'and this');
 assert.strictEqual(T.oldBrowser(chrome(70), 0), null, 'no real clock, no verdict');
 
+// a password sent in the clear
+assert.deepStrictEqual(ids([flow({ sp: 587, svc: '587/tcp', login: 'SMTP' })], named), ['clear-login']);
+assert.strictEqual(judge1([flow({ sp: 21, svc: '21/tcp', login: 'FTP' })], named).tags[0].proto, 'FTP');
+assert.deepStrictEqual(ids([flow({ s: '192.168.1.9', login: 'FTP' })], named), [], 'the NAS at home');
+
 // the same path asked of several sites
 const site = (n, uri, o) => flow(Object.assign({ s: '203.0.113.' + n, sp: 80, svc: '80/tcp', http: [{ t: at, method: 'GET', host: 'site' + n + '.example', uri, ua: 'Mozilla/5.0' }] }, o));
 const verdicts = (flows) => Array.from(T.analyze(flows, { names: {}, dnsSeen: true }).values());

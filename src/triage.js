@@ -10,7 +10,7 @@
   // Threat lists only ever add: no list knows everything, so behavior alone can still reach 100.
   const KNOWN = { 'known-cert': 60, 'known-bad': 40, 'bad-network': 30 };
   const POINTS = {
-    ...KNOWN, 'no-dns': 40, periodic: 25, 'plain-443': 25, 'self-signed': 25, 'long-cert': 25, jittered: 20, heartbeat: 20, 'no-sni': 20, 'dyn-dns': 20,
+    ...KNOWN, 'no-dns': 40, 'clear-login': 30, periodic: 25, 'plain-443': 25, 'self-signed': 25, 'long-cert': 25, jittered: 20, heartbeat: 20, 'no-sni': 20, 'dyn-dns': 20,
     'no-ua': 20, 'same-path': 20, 'tls-port': 15, upload: 15, 'script-ua': 15, 'old-browser': 15, 'same-size': 10, http: 10,
   };
   const HIGH = 60, MEDIUM = 40;
@@ -299,6 +299,8 @@
       if (ua.none) tags.push({ id: 'no-ua', warn: true });
       if (ua.script) tags.push({ id: 'script-ua', warn: true, tool: ua.script });
       if (ua.old) tags.push({ id: 'old-browser', warn: true, browser: ua.old });
+      const login = c.flows.find((f) => f.login);
+      if (login) tags.push({ id: 'clear-login', warn: true, proto: login.login });
       const same = samePath(c, shared);
       if (same) tags.push({ id: 'same-path', warn: true, ...same });
     }

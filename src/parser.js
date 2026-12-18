@@ -160,6 +160,17 @@
     return { method, uri: parts[1].slice(0, 400), host: hdr('Host'), ua: hdr('User-Agent'), cut: head.indexOf('\r\n\r\n') < 0 };
   }
 
+  // A sign-in sent in the clear: SMTP or POP3 AUTH, FTP or POP3 USER then PASS, IMAP LOGIN. A client that
+  // switched to TLS first (STARTTLS) never shows these. Anonymous FTP doesn't count. f.user remembers a USER line.
+  function peekLogin(f, b, o, end) {
+    if (b[o] < 65 || b[o] > 122) return;
+    const line = ascii(b, o, Math.min(end - o, 120));
+    if (/^AUTH (PLAIN|LOGIN|CRAM-MD5|XOAUTH2)\b/i.test(line)) f.login = f.sp === 110 || f.sp === 995 ? 'POP3' : 'SMTP';
+    else if (/^USER \S/i.test(line)) f.user = !/^USER (anonymous|ftp)\s/i.test(line);
+    else if (/^PASS /i.test(line) && f.user) f.login = f.sp === 110 ? 'POP3' : 'FTP';
+    else if (/^[\w.]{1,20} LOGIN \S/i.test(line)) f.login = 'IMAP';
+  }
+
   function dnsName(b, start, msgStart, end) {
     // returns [name, nextOffset]
     const labels = [];
@@ -296,7 +307,7 @@
         s: clientIsSrc ? dst : src, sp: clientIsSrc ? dport : sport,
         first: ts, last: ts, pc: 0, ps: 0, bc: 0, bs: 0,
         syn: false, fin: false, rst: false, synack: false, peek: 0,
-        sni: null, alpn: null, tls: null, ja4: null, tlsv: null, cert: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, binUp: -1, binDown: -1, isn: -1, sisn: -1, server: null, opens: null, beats: null, up: 0, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
+        sni: null, alpn: null, tls: null, ja4: null, tlsv: null, cert: null, http: null, dns: null, icmp: null, l2: frameEth, mcast: false, hello: null, early: null, quic: null, binUp: -1, binDown: -1, isn: -1, sisn: -1, server: null, opens: null, beats: null, up: 0, login: null, user: false, start: proto !== 6 && !(proto === 17 && (sport === 443 || dport === 443)),
       };
       idx = flows.length;
       flows.push(f);
@@ -484,7 +495,7 @@
               if (!f.http) f.http = [];
               if (f.http.length < 50) f.http.push({ t: ts, method: h.method, host: h.host, uri: h.uri, ua: h.ua, cut: h.cut });
               if (h.host) learnName(f.s, h.host.replace(/:\d+$/, '').toLowerCase(), 'http');
-            }
+            } else if (!f.http && !f.login) peekLogin(f, b, pay, payEnd);
           }
         }
       }
@@ -675,7 +686,7 @@
       const resolved = Array.from(names).filter(([, m]) => Array.from(m.values()).includes('dns')).map(([ip]) => ip);
       const macObj = {};
       for (const [ip, m] of macs) macObj[ip] = m;
-      for (const f of flows) { delete f.peek; delete f.hello; delete f.early; delete f.quic; delete f.binUp; delete f.binDown; delete f.isn; delete f.sisn; delete f.server; delete f.up; if (f.beats && f.beats.length < 8) f.beats = null; }
+      for (const f of flows) { delete f.peek; delete f.hello; delete f.early; delete f.quic; delete f.binUp; delete f.binDown; delete f.isn; delete f.sisn; delete f.server; delete f.up; delete f.user; if (f.beats && f.beats.length < 8) f.beats = null; }
       meta.l2 = Object.fromEntries(Array.from(l2).sort((x, y) => y[1] - x[1]));
       const arpOut = { requests: arp.requests, replies: arp.replies, gratuitous: arp.gratuitous, probes: arp.probes, hosts: arp.bind.size, conflicts: [] };
       for (const [ip, m] of arp.bind) {
