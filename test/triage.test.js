@@ -56,7 +56,10 @@ assert.deepStrictEqual(ids([flow({ http: [{ method: 'GET', host: 'example.com', 
 // check-ins inside one connection
 const ticks = (n, step, extra = []) => Array.from({ length: n }, (_, i) => i * step + (i % 3) * 0.1).concat(extra).sort((a, b) => a - b);
 assert.deepStrictEqual(ids([flow({ beats: ticks(12, 5) })], { dnsSeen: false }), ['heartbeat']);
-assert.strictEqual(judge1([flow({ beats: ticks(12, 5) })], named).tags[0].warn, false, 'with a known name it is only a detail');
+assert.strictEqual(judge1([flow({ beats: ticks(12, 5) })], named).tags[0].warn, true, 'a name alone does not excuse a timer');
+const popularCtx = { names: { '203.0.113.9': ['chat.example.com'] }, dnsSeen: true, popular: T.parseDomains('example.com') };
+assert.deepStrictEqual(ids([flow({ beats: ticks(12, 5) })], popularCtx), [], 'a well-known popular service');
+assert.deepStrictEqual(ids([flow({ beats: ticks(12, 5) })], { ...popularCtx, names: { '203.0.113.9': ['example.com.evil.test'] } }), ['heartbeat'], 'a lookalike name');
 assert.deepStrictEqual(ids([flow({ beats: ticks(12, 5), bc: 9e5 })], { dnsSeen: false }), [], 'large transfers are not check-ins');
 assert.strictEqual(T.rhythm(ticks(6, 13.5)), null, 'too few');
 const busy = T.rhythm(ticks(9, 13.5, [3, 30.4, 47, 60, 88, 101.5]));
@@ -114,6 +117,10 @@ assert.deepStrictEqual(ids(asked(null), named), ['no-ua', 'http']);
 assert.deepStrictEqual(ids(asked(''), named), ['no-ua', 'http'], 'Zeek logs a missing one as empty');
 assert.deepStrictEqual(ids([flow({ sp: 80, svc: '80/tcp', http: [{ t: at, method: 'GET', uri: '/', ua: null, cut: true }] })], named), ['http'], 'the headers went on in the next packet');
 assert.deepStrictEqual(ids(asked(null, { s: '192.168.1.9' }), named), ['http'], 'devices at home');
+const check = (host, uri) => [flow({ sp: 80, svc: '80/tcp', http: [{ t: at, method: 'GET', host, uri, ua: null }] })];
+assert.deepStrictEqual(ids(check('www.msftconnecttest.com', '/connecttest.txt'), named), ['http'], "Windows' connectivity check");
+assert.deepStrictEqual(ids(check('www.msftconnecttest.com', '/payload.bin'), named), ['no-ua', 'http'], 'the right site, another page');
+assert.deepStrictEqual(ids(check('msftconnecttest.evil.example', '/connecttest.txt'), named), ['no-ua', 'http'], 'a lookalike site');
 assert.deepStrictEqual(ids(asked('curl/8.4.0'), named), ['script-ua', 'http']);
 assert.deepStrictEqual(ids(asked('Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1.19041.1'), named), ['script-ua', 'http']);
 assert.deepStrictEqual(ids(asked('Homebrew/4.2.0 (Macintosh; arm64 Mac OS X 14.2) curl/8.4.0'), named), ['http'], 'a package manager names itself');
@@ -156,8 +163,8 @@ assert(verdicts([1, 2, 3].map((n) => site(n, '/n8ba/', { c: '10.0.0.' + n }))).e
 // score
 const judge = judge1;
 assert.deepStrictEqual([judge([flow()], named).score, judge([flow()], named).level], [0, 'low']);
-assert.deepStrictEqual([judge([flow()]).score, judge([flow()]).level], [40, 'medium']);
-assert.deepStrictEqual([judge([flow({ tls: 'full' })]).score, judge([flow({ tls: 'full' })]).level], [60, 'high']);
+assert.deepStrictEqual([judge([flow()]).score, judge([flow()]).level], [35, 'low'], 'a bare address alone');
+assert.deepStrictEqual([judge([flow({ tls: 'full' })]).score, judge([flow({ tls: 'full' })]).level], [55, 'medium']);
 assert(Object.entries(T.POINTS).every(([k, p]) => p < T.HIGH || k === 'known-cert'), 'behavior alone is never high from one tag');
 
 // conversations split on source, destination and service

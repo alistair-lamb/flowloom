@@ -10,8 +10,8 @@
   // Threat lists only ever add: no list knows everything, so behavior alone can still reach 100.
   const KNOWN = { 'known-cert': 60, 'known-bad': 40, 'bad-network': 30 };
   const POINTS = {
-    ...KNOWN, 'no-dns': 40, 'clear-login': 30, periodic: 25, 'plain-443': 25, 'self-signed': 25, 'long-cert': 25, jittered: 20, heartbeat: 20, 'no-sni': 20, 'dyn-dns': 20,
-    'no-ua': 20, 'same-path': 20, 'tls-port': 15, upload: 15, 'script-ua': 15, 'old-browser': 15, 'same-size': 10, http: 10,
+    ...KNOWN, 'no-ua': 40, 'clear-login': 40, 'no-dns': 35, 'same-path': 30, 'plain-443': 30, 'dyn-dns': 30, 'self-signed': 25, 'long-cert': 25,
+    heartbeat: 25, periodic: 20, jittered: 20, 'no-sni': 20, 'tls-port': 15, upload: 15, 'old-browser': 15, 'script-ua': 10, 'same-size': 10, http: 10,
   };
   const HIGH = 60, MEDIUM = 40;
 
@@ -176,13 +176,21 @@
     return null;
   }
 
+  // Operating systems' own connectivity checks, some of which send no user agent. Exempt from that one rule only,
+  // and only for the exact site and page, so a lookalike request elsewhere still counts.
+  const OS_CHECKS = new Set(['www.msftconnecttest.com/connecttest.txt', 'ipv6.msftconnecttest.com/connecttest.txt', 'www.msftncsi.com/ncsi.txt',
+    'captive.apple.com/hotspot-detect.html', 'www.apple.com/library/test/success.html', 'connectivitycheck.gstatic.com/generate_204',
+    'connectivitycheck.android.com/generate_204', 'clients3.google.com/generate_204', 'www.google.com/gen_204', 'detectportal.firefox.com/canonical.html',
+    'detectportal.firefox.com/success.txt', 'connectivity-check.ubuntu.com/', 'nmcheck.gnome.org/check_network_status.txt']);
+  const osCheck = (h) => OS_CHECKS.has((h.host || '').replace(/:\d+$/, '').toLowerCase() + (h.uri || '').split('?')[0]);
+
   // What the requests' user agents say about a conversation to a public server.
   function userAgents(c) {
     const out = {};
     for (const f of c.flows) {
       for (const h of f.http || []) {
         if (h.method === 'CONNECT') continue;   // proxies get no user agent from many clients
-        if (!h.ua) { if (!h.cut) out.none = true; continue; }
+        if (!h.ua) { if (!h.cut && !osCheck(h)) out.none = true; continue; }
         if (!out.script) out.script = scriptOf(h.ua);
         if (!out.old) out.old = oldBrowser(h.ua, h.t);
       }
@@ -317,7 +325,10 @@
       if (same) tags.push({ id: 'same-path', warn: true, ...same });
     }
     const beat = c.grp ? null : heartbeat(c);
-    if (beat) tags.push({ id: 'heartbeat', warn: !isPrivate(c.s) && !ctx.names[c.s] });   // chat apps do this too, so a known name makes it a detail
+    // A timer alone isn't risky: chat apps and mail keep one too. So it scores unless the server is a well-known
+    // popular service, judged by name and never by address. Whether the name was looked up is no-dns's job.
+    const popular = ctx.popular && (ctx.names[c.s] || []).some((n) => inDomains(n, ctx.popular));
+    if (beat && !popular) tags.push({ id: 'heartbeat', warn: !isPrivate(c.s) });
     if (c.sp === 443 && c.proto === 6 && !isPrivate(c.s) && c.flows.some((f) => f.opens === 'other')) tags.push({ id: 'plain-443', warn: true });
     if (c.bc >= 1e6 && c.bc > 3 * c.bs) tags.push({ id: 'upload', warn: true });
     if (!c.grp && sameSize(c)) tags.push({ id: 'same-size', warn: false });
