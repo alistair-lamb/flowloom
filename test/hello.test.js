@@ -64,4 +64,18 @@ assert.strictEqual(tcp([[1, text]], false).opens, null, 'no SYN, so no telling w
 assert.deepStrictEqual(tcp(Array.from({ length: 10 }, (_, i) => [i * 5, text])).beats.length, 10);
 assert.strictEqual(tcp(Array.from({ length: 10 }, (_, i) => [i * 5, [0]])).beats, null, 'TCP keep-alives do not count');
 assert.strictEqual(tcp(Array.from({ length: 5 }, (_, i) => [i * 5, text])).beats, null, 'too few to keep');
+
+// sign-ins sent in the clear, and HTTP headers cut off by the end of a packet
+const say = (...lines) => tcp(lines.map((l, i) => [i, [...Buffer.from(l + '\r\n')]]));
+assert.strictEqual(say('EHLO pc', 'AUTH login c2hpcHBpbmc=').login, 'SMTP');
+assert.strictEqual(say('USER husband@example.com', 'PASS hunter2', 'STOR loot.html').login, 'FTP');
+assert.strictEqual(say('a001 LOGIN me hunter2').login, 'IMAP');
+assert.strictEqual(say('USER anonymous', 'PASS guest').login, null, 'anonymous FTP');
+assert.strictEqual(say('EHLO pc', 'STARTTLS').login, null, 'switched to TLS first');
+assert.strictEqual(say('PASS hunter2').login, null, 'no USER before it');
+assert.strictEqual(tcp([[1, hello(SNI)]]).login, null);
+const req = (h) => tcp([[1, [...Buffer.from(h)]]]).http[0];
+assert.deepStrictEqual([req('GET / HTTP/1.1\r\nHost: a.example\r\n\r\n').ua, req('GET / HTTP/1.1\r\nHost: a.example\r\n\r\n').cut], [null, false], 'a whole request with no user agent');
+assert.strictEqual(req('GET / HTTP/1.1\r\nHost: a.example\r\nAccept: */*\r\n').cut, true, 'the rest is in the next packet');
+assert.strictEqual(req('GET / HTTP/1.1\r\nHost: a.example\r\nUser-Agent: curl/8.4.0\r\n\r\n').ua, 'curl/8.4.0');
 console.log('all ClientHello tests passed');
